@@ -16,9 +16,9 @@ var (
 // Native uses Windows APIs through the standard library only; no program is started.
 func (Host) Native() Native {
 	n := Native{ParentProcess: parentProcessName(), CodePage: consoleOutputCP()}
-	if major, minor, build, ok := realWindowsVersion(); ok {
+	if major, minor, build, workstation, ok := realWindowsVersion(); ok {
 		n.OSVersion = windowsVersionString(major, minor, build)
-		n.Distro = windowsDistro(major, build)
+		n.Distro = windowsDistro(major, build, workstation)
 	}
 	n.Machine = nativeMachine()
 	if e, ok := processElevated(); ok {
@@ -42,17 +42,18 @@ type osVersionInfoEx struct {
 }
 
 // realWindowsVersion uses RtlGetVersion: GetVersion lies without a manifest.
-func realWindowsVersion() (major, minor, build uint32, ok bool) {
+func realWindowsVersion() (major, minor, build uint32, workstation, ok bool) {
 	proc := ntdll.NewProc("RtlGetVersion")
 	if proc.Find() != nil {
-		return 0, 0, 0, false
+		return 0, 0, 0, false, false
 	}
 	var v osVersionInfoEx
 	v.size = uint32(unsafe.Sizeof(v))
 	if r, _, _ := proc.Call(uintptr(unsafe.Pointer(&v))); r != 0 {
-		return 0, 0, 0, false
+		return 0, 0, 0, false, false
 	}
-	return v.major, v.minor, v.build, true
+	const verNTWorkstation = 1 // VER_NT_WORKSTATION; 2 and 3 are servers
+	return v.major, v.minor, v.build, v.productType == verNTWorkstation, true
 }
 
 // nativeMachine uses IsWow64Process2 (Windows 10 1709 and later), which reports

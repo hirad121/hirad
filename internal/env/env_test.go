@@ -359,8 +359,20 @@ func TestPureMappings(t *testing.T) {
 			t.Errorf("unameMachineName(%q) = %q, want %q", m, got, want)
 		}
 	}
-	if windowsDistro(10, 26200) != "Windows 11" || windowsDistro(10, 22000) != "Windows 11" || windowsDistro(10, 19045) != "Windows 10" || windowsDistro(6, 9600) != "" {
-		t.Error("windowsDistro")
+	for _, c := range []struct {
+		major, build uint32
+		workstation  bool
+		want         string
+	}{
+		{10, 26200, true, "Windows 11"}, {10, 26100, true, "Windows 11"}, {10, 22000, true, "Windows 11"},
+		{10, 19045, true, "Windows 10"}, {6, 9600, true, ""},
+		// The same build 26100 is Windows Server 2025 on a server (the CI runner).
+		{10, 26100, false, "Windows Server 2025"}, {10, 20348, false, "Windows Server 2022"},
+		{10, 17763, false, "Windows Server 2019"}, {10, 14393, false, "Windows Server 2016"}, {6, 9600, false, "Windows Server"},
+	} {
+		if got := windowsDistro(c.major, c.build, c.workstation); got != c.want {
+			t.Errorf("windowsDistro(%d, %d, %v) = %q, want %q", c.major, c.build, c.workstation, got, c.want)
+		}
 	}
 	if got := windowsVersionString(10, 0, 26200); got != "10.0.26200" {
 		t.Error(got)

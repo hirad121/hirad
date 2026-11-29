@@ -35,9 +35,24 @@ func unameMachineName(m string) string {
 	return ""
 }
 
-// windowsDistro names the Windows release from the version RtlGetVersion
-// reports (Windows 11 still says major 10; builds from 22000 are Windows 11).
-func windowsDistro(major, build uint32) string {
+// windowsDistro names the Windows release from what RtlGetVersion reports.
+// The build number alone is not enough: Windows 11 24H2 and Windows Server 2025
+// share build 26100, so the product type (workstation or server) decides.
+// Windows 11 still reports major 10; workstation builds from 22000 are Windows 11.
+func windowsDistro(major, build uint32, workstation bool) string {
+	if !workstation {
+		switch {
+		case build >= 26100:
+			return "Windows Server 2025"
+		case build >= 20348:
+			return "Windows Server 2022"
+		case build >= 17763:
+			return "Windows Server 2019"
+		case build >= 14393:
+			return "Windows Server 2016"
+		}
+		return "Windows Server"
+	}
 	switch {
 	case major == 10 && build >= 22000:
 		return "Windows 11"
