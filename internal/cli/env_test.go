@@ -4,14 +4,21 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/hirad121/hirad/internal/env"
 )
 
 type fakeSys struct{ os, arch string }
 
-func (f fakeSys) GOOS() string   { return f.os }
-func (f fakeSys) GOARCH() string { return f.arch }
+func (f fakeSys) GOOS() string                  { return f.os }
+func (f fakeSys) GOARCH() string                { return f.arch }
+func (fakeSys) Getenv(string) string            { return "" }
+func (fakeSys) ReadFile(string) ([]byte, error) { return nil, errors.New("no files") }
+func (fakeSys) Exists(string) bool              { return false }
+func (fakeSys) Native() env.Native              { return env.Native{} }
 
 func runEnvCmd(t *testing.T, args ...string) (code int, out, errOut string) {
 	t.Helper()

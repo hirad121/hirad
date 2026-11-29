@@ -28,7 +28,7 @@ hirad env               # short text report
 hirad env --json        # machine-readable output (draft schema, not stable yet)
 ```
 
-Read-only facts about the machine and shell for people and AI agents. Unreleased: today it reports only the operating system and the architecture hirad was built for; more probes are planned.
+Read-only facts about the machine and shell for people and AI agents. Unreleased and still changing. Today it reports the operating system and version, the build and machine architecture (and whether hirad runs emulated, for example under Rosetta or Windows on ARM), the parent shell, terminal, console encoding, whether it runs as administrator/root, inside WSL or in a container, plus findings with fix hints. More probes (tools on PATH, git, gh) are planned.
 
 ## Install
 

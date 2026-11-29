@@ -15,22 +15,50 @@ const (
 	SeverityWarn   = "warn"
 )
 
-// Report is everything `hirad env` knows. Fields not yet probed are absent
-// rather than guessed.
+// Report is everything `hirad env` knows. An empty string means "unknown" and a
+// null yes/no value means "unknown or not applicable"; nothing is guessed.
 type Report struct {
-	SchemaVersion int       `json:"schema_version"`
-	Command       string    `json:"command"`
-	ToolVersion   string    `json:"tool_version"`
-	Redacted      bool      `json:"redacted"`
-	OK            bool      `json:"ok"`
-	OS            OS        `json:"os"`
-	Findings      []Finding `json:"findings"`
+	SchemaVersion int        `json:"schema_version"`
+	Command       string     `json:"command"`
+	ToolVersion   string     `json:"tool_version"`
+	Redacted      bool       `json:"redacted"`
+	OK            bool       `json:"ok"`
+	OS            OS         `json:"os"`
+	Shell         Shell      `json:"shell"`
+	Console       Console    `json:"console"`
+	Privileges    Privileges `json:"privileges"`
+	Findings      []Finding  `json:"findings"`
 }
 
 // OS describes the operating system and architecture.
 type OS struct {
-	Name       string `json:"name"`        // windows, linux or darwin
-	ArchBinary string `json:"arch_binary"` // architecture hirad itself was built for
+	Name        string `json:"name"`         // windows, linux or darwin
+	Version     string `json:"version"`      // kernel or OS version, e.g. 10.0.26200
+	Distro      string `json:"distro"`       // Windows 11, macOS, Ubuntu 24.04.5 LTS
+	ArchBinary  string `json:"arch_binary"`  // architecture hirad itself was built for
+	ArchMachine string `json:"arch_machine"` // architecture of the machine, when it can be told
+	Translated  *bool  `json:"translated"`   // hirad runs emulated (Rosetta, Windows on ARM)
+	WSL         *bool  `json:"wsl"`          // running inside Windows Subsystem for Linux
+	Container   *bool  `json:"container"`    // running inside a container (Linux only)
+}
+
+// Shell describes who started hirad. Only file names are reported, never paths.
+type Shell struct {
+	Kind          string `json:"kind"`           // powershell, pwsh, cmd, bash, zsh, fish, sh, dash, nu, other or ""
+	ParentProcess string `json:"parent_process"` // file name of the parent process
+	LoginShell    string `json:"login_shell"`    // from $SHELL (Unix), same vocabulary as kind
+	Terminal      string `json:"terminal"`       // windows-terminal, vscode, iterm2, ... or other
+}
+
+// Console describes the text encoding of the terminal.
+type Console struct {
+	Encoding string `json:"encoding"` // utf-8, cp437, ... or ""
+	UTF8     *bool  `json:"utf8"`
+}
+
+// Privileges describes the rights hirad runs with.
+type Privileges struct {
+	Elevated *bool `json:"elevated"` // administrator (Windows) or root (Unix)
 }
 
 // Finding is one thing worth knowing, with a stable rule id.
@@ -41,22 +69,20 @@ type Finding struct {
 	Hint     string `json:"hint"`
 }
 
-// System is the seam between probes and the real machine, so tests can fake
-// every platform. More methods arrive with the platform probes.
-type System interface {
-	GOOS() string
-	GOARCH() string
-}
-
 // Collect runs every probe and returns the report. It does not fail: a probe
 // that cannot answer leaves its field empty.
 func Collect(sys System, toolVersion string) Report {
-	return Report{
+	native := sys.Native()
+	r := Report{
 		SchemaVersion: SchemaVersion,
 		Command:       "env",
 		ToolVersion:   toolVersion,
 		OK:            true,
-		OS:            OS{Name: sys.GOOS(), ArchBinary: sys.GOARCH()},
-		Findings:      []Finding{},
+		OS:            collectOS(sys, native),
+		Shell:         collectShell(sys, native),
+		Console:       collectConsole(sys, native),
+		Privileges:    Privileges{Elevated: native.Elevated},
 	}
+	r.Findings = findings(r)
+	return r
 }
