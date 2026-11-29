@@ -278,6 +278,34 @@ func TestDarwinNativeAndRosetta(t *testing.T) {
 	}
 }
 
+func TestEmulatedRule(t *testing.T) {
+	for _, c := range []struct {
+		binary, machine string
+		want            bool
+	}{
+		{"amd64", "amd64", false}, {"arm64", "arm64", false},
+		{"amd64", "arm64", true}, // Rosetta, Windows x64 on ARM
+		{"386", "arm64", true},   // x86 emulated on Windows ARM
+		{"386", "amd64", false},  // 32-bit compatibility mode
+		{"arm", "arm64", false},  // 32-bit compatibility mode
+		{"arm64", "amd64", true}, // cannot happen, but would be a mismatch
+	} {
+		if got := emulated(c.binary, c.machine); got != c.want {
+			t.Errorf("emulated(%s, %s) = %v, want %v", c.binary, c.machine, got, c.want)
+		}
+	}
+}
+
+func TestLoginShellDashPrefix(t *testing.T) {
+	// macOS ps shows a login shell as "-zsh".
+	s := goldenSystem()
+	s.native.ParentProcess = "-zsh"
+	r := Collect(s, "v")
+	if r.Shell.Kind != "zsh" || r.Shell.ParentProcess != "zsh" {
+		t.Errorf("shell: %+v", r.Shell)
+	}
+}
+
 func TestDarwinMachine(t *testing.T) {
 	for _, c := range []struct {
 		goarch     string

@@ -12,7 +12,7 @@ func collectOS(sys System, n Native) OS {
 		WSL:         boolPtr(false),
 	}
 	if o.ArchMachine != "" {
-		o.Translated = boolPtr(o.ArchMachine != o.ArchBinary)
+		o.Translated = boolPtr(emulated(o.ArchBinary, o.ArchMachine))
 	}
 	if o.Name == "linux" {
 		if o.Distro == "" {

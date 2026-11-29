@@ -5,7 +5,7 @@ import "strings"
 func collectShell(sys System, n Native) Shell {
 	s := Shell{
 		Kind:          shellKind(n.ParentProcess),
-		ParentProcess: cleanName(n.ParentProcess),
+		ParentProcess: cleanName(strings.TrimPrefix(n.ParentProcess, "-")),
 		Terminal:      terminal(sys),
 	}
 	if sys.GOOS() != "windows" {
@@ -19,7 +19,8 @@ func collectShell(sys System, n Native) Shell {
 // shellKind classifies a process file name. Anything that is not a known shell
 // (an editor or agent that launched hirad directly) is "other"; no parent is "".
 func shellKind(name string) string {
-	n := strings.ToLower(strings.TrimSpace(name))
+	// A login shell is started as "-zsh" (macOS ps shows it that way).
+	n := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(name)), "-")
 	n = strings.TrimSuffix(n, ".exe")
 	switch n {
 	case "":

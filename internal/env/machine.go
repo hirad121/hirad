@@ -5,6 +5,19 @@ import "fmt"
 // Pure helpers shared by the platform code (kept untagged so every platform's
 // tests run everywhere).
 
+// emulated reports whether a build for binary runs through emulation or
+// translation on machine. A 32-bit build on its 64-bit sibling (386 on amd64,
+// arm on arm64) is native compatibility mode, not emulation.
+func emulated(binary, machine string) bool {
+	switch {
+	case binary == machine:
+		return false
+	case binary == "386" && machine == "amd64", binary == "arm" && machine == "arm64":
+		return false
+	}
+	return true
+}
+
 // windowsMachineName maps an IMAGE_FILE_MACHINE_* value to a Go architecture.
 func windowsMachineName(m uint16) string {
 	switch m {
