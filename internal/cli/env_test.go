@@ -1,0 +1,77 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+type fakeSys struct{ os, arch string }
+
+func (f fakeSys) GOOS() string   { return f.os }
+func (f fakeSys) GOARCH() string { return f.arch }
+
+func runEnvCmd(t *testing.T, args ...string) (code int, out, errOut string) {
+	t.Helper()
+	var o, e bytes.Buffer
+	code = run(context.Background(), append([]string{"env"}, args...), &o, &e, deps{sys: fakeSys{"linux", "arm64"}})
+	return code, o.String(), e.String()
+}
+
+func TestEnvText(t *testing.T) {
+	code, out, errOut := runEnvCmd(t)
+	if code != ExitOK || errOut != "" {
+		t.Fatalf("code %d, stderr %q", code, errOut)
+	}
+	for _, want := range []string{"hirad env", "linux", "arm64"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestEnvJSONOnlyJSONOnStdout(t *testing.T) {
+	code, out, errOut := runEnvCmd(t, "--json")
+	if code != ExitOK || errOut != "" {
+		t.Fatalf("code %d, stderr %q", code, errOut)
+	}
+	var v struct {
+		Command string `json:"command"`
+		OS      struct {
+			Name string `json:"name"`
+		} `json:"os"`
+	}
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		t.Fatalf("stdout is not JSON: %v\n%s", err, out)
+	}
+	if v.Command != "env" || v.OS.Name != "linux" {
+		t.Errorf("got %+v", v)
+	}
+}
+
+func TestEnvHelp(t *testing.T) {
+	for _, flag := range []string{"-h", "--help"} {
+		code, out, _ := runEnvCmd(t, flag)
+		if code != ExitOK || !strings.Contains(out, "hirad env") {
+			t.Errorf("%s: code %d out %q", flag, code, out)
+		}
+	}
+}
+
+func TestEnvUsageErrors(t *testing.T) {
+	for _, args := range [][]string{{"--bogus"}, {"extra"}, {"--json", "extra"}} {
+		code, out, errOut := runEnvCmd(t, args...)
+		if code != ExitUsage || out != "" || !strings.Contains(errOut, "hirad help") {
+			t.Errorf("%v: code %d out %q err %q", args, code, out, errOut)
+		}
+	}
+}
+
+func TestHelpListsEnv(t *testing.T) {
+	var o, e bytes.Buffer
+	if code := run(context.Background(), []string{"help"}, &o, &e, deps{}); code != ExitOK || !strings.Contains(o.String(), "env ") {
+		t.Errorf("help does not list env:\n%s", o.String())
+	}
+}

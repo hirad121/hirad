@@ -10,6 +10,7 @@ import (
 
 	"github.com/hirad121/hirad/internal/check"
 	"github.com/hirad121/hirad/internal/doctor"
+	"github.com/hirad121/hirad/internal/env"
 	"github.com/hirad121/hirad/internal/version"
 )
 
@@ -28,6 +29,7 @@ Usage:
 
 Commands:
   doctor    Check that your developer tools are installed and working
+  env       Show machine and shell facts (OS, architecture) for you or an agent
   help      Show this help
   version   Show the version
 
@@ -35,6 +37,7 @@ Examples:
   hirad doctor
   hirad doctor core
   hirad doctor --json
+  hirad env --json
   hirad version
 
 Exit codes:
@@ -69,10 +72,26 @@ Exit codes:
   2  usage error
 `
 
+const envHelpText = `hirad env - show machine and shell facts (read-only)
+
+Usage:
+  hirad env [--json]
+
+Options:
+  --json    Print one JSON document on stdout instead of text (schema_version 1, draft)
+
+Reads facts only. It never installs, updates, starts or uploads anything.
+
+Exit codes:
+  0  success
+  2  usage error
+`
+
 // deps are the parts of the environment the commands depend on, replaceable in tests.
 type deps struct {
 	goos   string
 	opts   check.Options
+	sys    env.System                      // nil means the real machine
 	checks func(goos string) []check.Check // nil means doctor.Checks
 }
 
@@ -101,9 +120,46 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) i
 		return printVersion(stdout, stderr)
 	case "doctor":
 		return runDoctor(ctx, args[1:], stdout, stderr, d)
+	case "env":
+		return runEnv(args[1:], stdout, stderr, d)
 	default:
 		return usageError(stderr, fmt.Sprintf("unknown command %q", args[0]))
 	}
+}
+
+func runEnv(args []string, stdout, stderr io.Writer, d deps) int {
+	asJSON := false
+	for _, a := range args {
+		switch {
+		case a == "--json":
+			asJSON = true
+		case a == "-h" || a == "--help":
+			if _, err := io.WriteString(stdout, envHelpText); err != nil {
+				return writeFailed(stderr, err)
+			}
+			return ExitOK
+		case strings.HasPrefix(a, "-"):
+			return usageError(stderr, fmt.Sprintf("unknown option %q for env", a))
+		default:
+			return usageError(stderr, "env takes no arguments")
+		}
+	}
+
+	var sys env.System = env.Host{}
+	if d.sys != nil {
+		sys = d.sys
+	}
+	report := env.Collect(sys, version.Version)
+	var err error
+	if asJSON {
+		err = env.RenderJSON(stdout, report)
+	} else {
+		err = env.RenderText(stdout, report)
+	}
+	if err != nil {
+		return writeFailed(stderr, err)
+	}
+	return ExitOK
 }
 
 func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
