@@ -21,6 +21,15 @@ Read-only: it never installs, updates or starts anything. Exit codes: `0` all re
 
 `--json` prints exactly one JSON document on stdout; errors go to stderr. Top level: `schema_version`, `command`, `tool_version`, `ok` (true when the exit code is 0), `summary` (counts: `ok`, `missing`, `broken`, `timed_out`, `not_checked`, `slow`, `warnings`) and `checks`. Every check has the same keys: `id`, `name`, `group`, `required`, `status` (`ok`, `missing`, `broken`, `timed_out`, `not_checked`), `version`, `detail`, `hint` (`detail` and `hint` are empty when `status` is `ok`), `duration_ms`, `slow`. New keys may be added; existing keys never change meaning within a schema version.
 
+## `hirad env` (in development)
+
+```
+hirad env               # short text report
+hirad env --json        # machine-readable output (draft schema, not stable yet)
+```
+
+Read-only facts about the machine and shell for people and AI agents. Unreleased: today it reports only the operating system and the architecture hirad was built for; more probes are planned.
+
 ## Install
 
 Download the latest release from the [Releases page](https://github.com/hirad121/hirad/releases) and check the file against `SHA256SUMS` (on Windows: `Get-FileHash .\hirad-<version>-windows-amd64.zip -Algorithm SHA256`).

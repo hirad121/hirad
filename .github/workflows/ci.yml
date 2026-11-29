@@ -106,6 +106,13 @@ jobs:
           [ "$code" -le 1 ] || exit 1
           head -c 300 doctor.json
 
+      # env only reads facts, so unlike doctor it must always exit 0.
+      - name: Smoke test env (must exit 0)
+        run: |
+          ./hirad-ci env
+          ./hirad-ci env --json > env.json
+          head -c 300 env.json
+
   vuln:
     name: govulncheck
     runs-on: ubuntu-24.04

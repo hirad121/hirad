@@ -5,6 +5,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `hirad env [--json]` (in development): read-only machine facts for people and AI agents. Only the
+  operating system and build architecture so far; the JSON schema is a draft until it ships in a release.
+
 ## [0.1.0] - 2026-11-29
 
 First release.
