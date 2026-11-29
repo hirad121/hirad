@@ -1,0 +1,52 @@
+# Hirad
+
+Small developer tools, written in Go. Work in progress.
+
+- `hirad` - umbrella command line tool: `hirad help`, `hirad version`, `hirad doctor` (read-only check of your developer tools; more checks are coming).
+- HiradVC - a simple version control tool, **not** compatible with Git (planned).
+
+Platforms: Windows and Linux. Output language: English.
+
+## `hirad doctor`
+
+```
+hirad doctor            # every group
+hirad doctor core       # one group
+hirad doctor --json     # machine-readable output
+```
+
+Read-only: it never installs, updates or starts anything. Exit codes: `0` all required checks passed, `1` a required check did not pass (missing, broken, timed out or not checked), `2` usage error, `3` internal error.
+
+### JSON output (`schema_version` 1)
+
+`--json` prints exactly one JSON document on stdout; errors go to stderr. Top level: `schema_version`, `command`, `tool_version`, `ok` (true when the exit code is 0), `summary` (counts: `ok`, `missing`, `broken`, `timed_out`, `not_checked`, `slow`, `warnings`) and `checks`. Every check has the same keys: `id`, `name`, `group`, `required`, `status` (`ok`, `missing`, `broken`, `timed_out`, `not_checked`), `version`, `detail`, `hint` (`detail` and `hint` are empty when `status` is `ok`), `duration_ms`, `slow`. New keys may be added; existing keys never change meaning within a schema version.
+
+## Limits
+
+- Early software: only `hirad help`, `hirad version` and `hirad doctor` exist so far.
+- HiradVC (planned) is **not** compatible with Git, GitHub or any Git hosting, and does
+  not replace real Git.
+- Platforms: Windows and Linux (x64). Output language: English.
+- `hirad doctor` reports what is installed; it never installs or fixes anything.
+
+## Build and test
+
+```
+go build -o hirad ./cmd/hirad
+go test ./...
+
+# with version info, like a release build (Linux/macOS, or Git Bash on Windows):
+bash scripts/build.sh linux amd64 0.0.0-dev hirad
+```
+
+On Windows, `bash` in PowerShell may be WSL's bash, which has no Go. Use Git Bash instead:
+
+```
+& 'C:\Program Files\Git\bin\bash.exe' scripts/build.sh windows amd64 0.0.0-dev hirad.exe
+```
+
+## License
+
+Apache-2.0, see [LICENSE](LICENSE). Copyright 2026 hirad121.
+
+Security reports: see [SECURITY.md](SECURITY.md). Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md).

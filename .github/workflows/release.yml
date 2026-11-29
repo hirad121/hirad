@@ -1,0 +1,174 @@
+name: Release
+
+# Tag a commit on main as hirad-vX.Y.Z to publish a release. "Run workflow" (manual) is a
+# dry run: it builds and verifies everything but never publishes.
+on:
+  push:
+    tags: ["hirad-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: auto
+  GOFLAGS: -mod=readonly
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: build and package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout (full history, to check the tag is on main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Work out the version
+        id: ver
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+            if ! printf '%s' "$tag" | grep -Eq '^hirad-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+              echo "bad tag '$tag': expected hirad-vX.Y.Z (optionally -rc.1)"
+              exit 1
+            fi
+            version="${tag#hirad-v}"
+          else
+            version="0.0.0-dryrun"
+          fi
+          # fetch-depth: 0 already fetched every branch, so no network or credentials are
+          # needed. This check runs for tags AND dry runs, so a dry run exercises it.
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "commit $GITHUB_SHA is not on main; refusing to continue"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "version: $version"
+
+      - name: Test before building
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Build and package
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist stage
+          for target in windows/amd64 linux/amd64; do
+            goos="${target%/*}"; goarch="${target#*/}"
+            name="hirad-${VERSION}-${goos}-${goarch}"
+            rm -rf "stage/$name"; mkdir -p "stage/$name"
+            exe=hirad; [ "$goos" = windows ] && exe=hirad.exe
+            bash scripts/build.sh "$goos" "$goarch" "$VERSION" "stage/$name/$exe"
+            cp LICENSE README.md "stage/$name/"
+            if [ "$goos" = windows ]; then
+              (cd stage && zip -q -r "../dist/$name.zip" "$name")
+            else
+              tar -C stage -czf "dist/$name.tar.gz" "$name"
+            fi
+          done
+          (cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          ls -l dist
+
+      - name: Check the Linux build runs and reports the right version
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          tar -xzf "dist/hirad-${VERSION}-linux-amd64.tar.gz" -C stage
+          out="$(stage/hirad-${VERSION}-linux-amd64/hirad version)"
+          echo "$out"
+          case "$out" in "hirad ${VERSION} (commit "*) ;; *) echo "wrong version output"; exit 1;; esac
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  verify-windows:
+    name: verify the Windows zip
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Download the Windows zip and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-files --dir dist
+
+      - name: Checksum, unzip, run
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          cd dist
+          grep "windows-amd64.zip" SHA256SUMS | sha256sum -c -
+          powershell -NoProfile -Command "Expand-Archive -LiteralPath 'hirad-${VERSION}-windows-amd64.zip' -DestinationPath ."
+          cd "hirad-${VERSION}-windows-amd64"
+          ls
+          out="$(./hirad.exe version)"
+          echo "$out"
+          case "$out" in "hirad ${VERSION} (commit "*) ;; *) echo "wrong version output"; exit 1;; esac
+          set +e
+          ./hirad.exe doctor
+          code=$?
+          echo "doctor exit code: $code"
+          [ "$code" -le 1 ] || exit 1
+
+  publish:
+    name: publish the GitHub release
+    needs: [build, verify-windows]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download build artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-files --dir dist
+
+      # Never --clobber: a published release file is never replaced. The release is
+      # created as a DRAFT with all files, checked, and only then made public, so a failed
+      # upload never leaves a half-published release.
+      - name: Create the release (draft), check it, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          flags=()
+          case "$VERSION" in *-*) flags+=(--prerelease);; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --draft \
+            --title "Hirad ${VERSION}" \
+            --notes "See CHANGELOG.md for changes. Verify downloads with SHA256SUMS." \
+            "${flags[@]}"
+          n="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"
+          if [ "$n" -ne 3 ]; then
+            echo "expected 3 release files, found $n; leaving the release as a draft"
+            exit 1
+          fi
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false

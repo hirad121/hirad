@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes are listed here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
+versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-11-29
+
+First release.
+
+### Added
+- `hirad help` and `hirad version`.
+- `hirad doctor [group] [--json]`: read-only checks for Git, winget (Windows only), Python
+  and pip, with fix hints, per-check timeouts, Ctrl+C support and stable exit codes.
+- `--json` output, `schema_version` 1.
+- Windows (x64) zip and Linux (x64) tar.gz builds, with `SHA256SUMS`.
+
+[Unreleased]: https://github.com/hirad121/hirad/compare/hirad-v0.1.0...HEAD
+[0.1.0]: https://github.com/hirad121/hirad/releases/tag/hirad-v0.1.0

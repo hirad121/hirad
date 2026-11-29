@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Least privilege: this workflow only reads the repository. It uses no secrets.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # go.mod pins the exact Go version (go 1.27.4). The runner's Go switches to it
+  # automatically (checksum-verified by Go), so no third-party setup action is needed.
+  GOTOOLCHAIN: auto
+  GOFLAGS: -mod=readonly
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5
+        with:
+          persist-credentials: false
+
+      - name: Go version
+        run: |
+          go version
+          go env GOOS GOARCH GOTOOLCHAIN GOVERSION
+
+      - name: go.mod is tidy
+        run: go mod tidy -diff
+
+      - name: gofmt (fails if any file is unformatted)
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then
+            echo "These files are not gofmt-formatted:"
+            echo "$out"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go build
+        run: go build ./...
+
+      - name: go test
+        run: go test -count=1 ./...
+
+      # The race detector needs cgo and a C compiler. Verified on 2026-11-29: the
+      # Windows runner's MinGW (gcc 15.x) works, so it is required on both systems.
+      # If a runner image change breaks it, fix the toolchain; do not skip the test.
+      - name: go test -race
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then gcc --version | head -n 1; fi
+          go test -race -count=1 ./...
+
+      - name: Build the binary like a release (version info injected)
+        run: |
+          bash scripts/build.sh "$(go env GOOS)" "$(go env GOARCH)" 0.0.0-ci hirad-ci
+          ./hirad-ci version
+          if ! ./hirad-ci version | grep -q "hirad 0.0.0-ci (commit "; then
+            echo "version info was not injected"
+            exit 1
+          fi
+
+      - name: Smoke test help and version
+        run: |
+          ./hirad-ci help > /dev/null
+          ./hirad-ci version
+          if ./hirad-ci bogus 2> /dev/null; then
+            echo "an unknown command must fail"
+            exit 1
+          fi
+
+      # doctor on a CI runner may legitimately exit 1 (a required tool missing);
+      # exit codes 2 and 3 are real failures. The output is the real-Windows
+      # evidence for the Python Store-placeholder and shim behavior.
+      - name: Smoke test doctor (exit 0 or 1 is fine)
+        run: |
+          set +e
+          ./hirad-ci doctor
+          code=$?
+          echo "doctor exit code: $code"
+          [ "$code" -le 1 ] || exit 1
+          ./hirad-ci doctor --json > doctor.json
+          code=$?
+          echo "doctor --json exit code: $code"
+          [ "$code" -le 1 ] || exit 1
+          head -c 300 doctor.json
+
+  vuln:
+    name: govulncheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v5
+        with:
+          persist-credentials: false
+
+      # Pinned version (v1.10.0 was the latest on 2026-11-29). Bump deliberately.
+      # Binary mode scans what we would ship (embedded Go version and modules).
+      # Source mode failed on 2026-11-29 with Go 1.27.4: govulncheck v1.10.0 could not
+      # type-check the 1.27 standard library ("requires go1.27 or later"). Try source
+      # mode again when govulncheck is bumped or when third-party dependencies are added.
+      - name: govulncheck (binary mode)
+        run: |
+          export GOTOOLCHAIN="go$(go list -m -f '{{.GoVersion}}')"
+          go version
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          go build -o hirad-ci ./cmd/hirad
+          "$(go env GOPATH)/bin/govulncheck" -mode=binary ./hirad-ci
