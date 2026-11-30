@@ -108,8 +108,15 @@ func parseGHAuth(code int, text string) GHAuth {
 	}
 	lower := strings.ToLower(text)
 	switch {
-	case pick != nil && !pick.failed && code == 0:
+	case pick != nil && !pick.failed:
+		// gh exits 1 when ANY account has a problem (its own help says so), so
+		// the exit code does not decide: the active account's own line does.
 		a.Status = "ok"
+		for _, acc := range accounts {
+			if acc.failed {
+				a.Detail = "another gh account has authentication problems"
+			}
+		}
 	case pick != nil && pick.failed, strings.Contains(lower, "authentication failed"), strings.Contains(lower, "token") && strings.Contains(lower, "invalid"):
 		a.Status, a.Detail = "invalid", "gh says the login is no longer valid"
 	case strings.Contains(lower, "not logged into any"):

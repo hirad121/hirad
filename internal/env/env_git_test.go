@@ -253,7 +253,7 @@ func TestAutocrlfFindingNeedsARepoWithoutGitattributes(t *testing.T) {
 
 func TestGitNotCheckedWhenGitOrCwdIsUnavailable(t *testing.T) {
 	g := collect(fakeSystem{goos: "linux", goarch: "amd64"}).Git
-	if g.Status != "not_checked" || !strings.Contains(g.Detail, "git is not available") || g.IdentityEnv == nil || g.Identity.EmailClass != "unset" {
+	if g.Status != "not_checked" || !strings.Contains(g.Detail, "git is not available") || g.IdentityEnv == nil || g.Identity.EmailClass != "" {
 		t.Errorf("no git: %+v", g)
 	}
 	s := gitSys()
@@ -516,5 +516,72 @@ func TestSmallHelpersAndStates(t *testing.T) {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("missing %q in:\n%s", want, buf.String())
 		}
+	}
+}
+
+func TestAutocrlfIsReadLikeGitReadsIt(t *testing.T) {
+	// Verified with git 2.43: a key written without "=" is true, and yes/on/1 and
+	// no/off/0 are booleans too; only "input" is special.
+	cases := []struct {
+		name string
+		rec  string
+		want string
+	}{
+		{"valueless means true", "global\x00file:/home/me/.gitconfig\x00core.autocrlf\x00", "true"},
+		{"true", rec("global", "f", "core.autocrlf", "true"), "true"},
+		{"yes", rec("global", "f", "core.autocrlf", "Yes"), "true"},
+		{"on", rec("global", "f", "core.autocrlf", "on"), "true"},
+		{"1", rec("global", "f", "core.autocrlf", "1"), "true"},
+		{"false", rec("global", "f", "core.autocrlf", "false"), "false"},
+		{"off", rec("global", "f", "core.autocrlf", "OFF"), "false"},
+		{"0", rec("global", "f", "core.autocrlf", "0"), "false"},
+		{"input", rec("global", "f", "core.autocrlf", "input"), "input"},
+		{"nonsense", rec("global", "f", "core.autocrlf", "maybe"), "other"},
+		{"empty value", rec("global", "f", "core.autocrlf", ""), ""},
+		{"not set", "", ""},
+	}
+	for _, c := range cases {
+		cfg := parseGitConfig(c.rec, true, "")
+		if got := buildGit(fakeSystem{}, repoNo, cfg).Autocrlf; got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+	// The finding follows the normalized value: "yes" in a repo without .gitattributes.
+	s := withConfig(inRepo(gitSys(), false), rec("global", "file:/home/me/.gitconfig", "core.autocrlf", "yes"),
+		rec("global", "file:/home/me/.gitconfig", "user.name", "N"), rec("global", "file:/home/me/.gitconfig", "user.email", "n@users.noreply.github.com"))
+	if !hasFinding(collect(s), "autocrlf_true") {
+		t.Error("autocrlf=yes is true")
+	}
+}
+
+func TestEmailEnvVarCoversAMissingConfigEmailOnly(t *testing.T) {
+	// No config email: git falls back to $EMAIL (verified), so there is no "unset" finding,
+	// and the variable NAME is listed (never the value).
+	s := withConfig(inRepo(gitSys(), true), rec("global", "file:/home/me/.gitconfig", "user.name", "N"))
+	s.env["EMAIL"] = "secret-env-mail@example.invalid"
+	r := collect(s)
+	if hasFinding(r, "git_identity_unset") || strings.Join(r.Git.IdentityEnv, ",") != "EMAIL" || !hasFinding(r, "git_identity_from_env") {
+		t.Errorf("findings %v env %v", findingRules(r), r.Git.IdentityEnv)
+	}
+	var js bytes.Buffer
+	_ = RenderJSON(&js, r)
+	if strings.Contains(js.String(), "secret-env-mail") {
+		t.Error("the EMAIL value must never be printed")
+	}
+	// A config email wins over $EMAIL, so EMAIL is irrelevant and not listed.
+	s = withConfig(inRepo(gitSys(), true), rec("global", "file:/home/me/.gitconfig", "user.name", "N"),
+		rec("global", "file:/home/me/.gitconfig", "user.email", "n@users.noreply.github.com"))
+	s.env["EMAIL"] = "other@example.invalid"
+	if r := collect(s); len(r.Git.IdentityEnv) != 0 || hasFinding(r, "git_identity_from_env") {
+		t.Errorf("EMAIL with a config email is quiet: %v %v", r.Git.IdentityEnv, findingRules(r))
+	}
+}
+
+func TestDubiousFolderDoesNotClaimTheIdentityIsUnset(t *testing.T) {
+	s := gitSys()
+	s.res[revKey] = fakeResult{stderr: "fatal: detected dubious ownership in repository at '/work/proj'", code: 128}
+	r := collect(withConfig(s)) // nothing readable: the repo config is ignored
+	if !hasFinding(r, "git_dubious_ownership") || hasFinding(r, "git_identity_unset") {
+		t.Errorf("findings: %v", findingRules(r))
 	}
 }

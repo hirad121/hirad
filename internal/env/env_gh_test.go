@@ -244,3 +244,37 @@ func TestSentinelNothingPrivateIsPrinted(t *testing.T) {
 		t.Error("the git name is shown by default (owner decision)")
 	}
 }
+
+// gh's own help: "If an account on any host ... has authentication issues, the
+// command will exit with 1". The active account's line decides, not the code.
+const ghMixed = `github.com
+  ` + "\u2713" + ` Logged in to github.com account hirad121 (keyring)
+  - Active account: true
+  - Token scopes: 'repo'
+
+  X Failed to log in to github.com account old-acct (keyring)
+  - Active account: false
+  - The token in keyring is invalid.
+`
+
+func TestGHExitOneFromAnotherAccountDoesNotMakeTheActiveOneInvalid(t *testing.T) {
+	a := parseGHAuth(1, ghMixed)
+	if a.Status != "ok" || a.Login != "hirad121" || strings.Join(a.Scopes, ",") != "repo" {
+		t.Fatalf("active account is fine: %+v", a)
+	}
+	if !strings.Contains(a.Detail, "another gh account") {
+		t.Errorf("say that another account has problems: %q", a.Detail)
+	}
+	// The mirror image: the active account is the broken one.
+	broken := strings.Replace(strings.Replace(ghMixed, "Active account: true", "Active account: TMP", 1), "Active account: false", "Active account: true", 1)
+	if a := parseGHAuth(1, broken); a.Status != "invalid" || a.Login != "old-acct" {
+		t.Errorf("a broken active account is invalid: %+v", a)
+	}
+	// Through the whole pipeline: exit code 1 with an ok active account is not an error.
+	s := ghSys(true)
+	s.res["/usr/bin/gh|auth status"] = fakeResult{stderr: ghMixed, code: 1}
+	r := collectOnline(s)
+	if r.GH.Auth.Status != "ok" || hasFinding(r, "gh_login_invalid") {
+		t.Errorf("auth %+v findings %v", r.GH.Auth, findingRules(r))
+	}
+}

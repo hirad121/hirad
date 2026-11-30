@@ -29,10 +29,12 @@ func repoFindings(r Report) []Finding {
 			return false
 		}
 		nameCovered := hasEnv("GIT_AUTHOR_NAME") && hasEnv("GIT_COMMITTER_NAME")
-		emailCovered := hasEnv("GIT_AUTHOR_EMAIL") && hasEnv("GIT_COMMITTER_EMAIL")
+		emailCovered := hasEnv("GIT_AUTHOR_EMAIL") && hasEnv("GIT_COMMITTER_EMAIL") || hasEnv("EMAIL")
 		missingName := g.Identity.Name == "" && !nameCovered
 		missingEmail := g.Identity.EmailClass == "unset" && !emailCovered
-		if missingName || missingEmail {
+		// In a dubious folder the repo's own config is ignored, so "unset" would be a
+		// guess; git_dubious_ownership already explains it.
+		if (missingName || missingEmail) && !g.DubiousOwnership {
 			what := "user name"
 			switch {
 			case missingName && missingEmail:

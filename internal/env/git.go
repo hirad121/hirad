@@ -26,7 +26,7 @@ type Git struct {
 type Identity struct {
 	Name       string `json:"name"`
 	NameScope  string `json:"name_scope"`  // system, global, local, worktree, command, other or ""
-	EmailClass string `json:"email_class"` // github_noreply, noreply_other, other or unset
+	EmailClass string `json:"email_class"` // github_noreply, noreply_other, other, unset, or "" when git was not checked
 	EmailScope string `json:"email_scope"`
 }
 
@@ -44,8 +44,12 @@ const (
 	repoDubious = "D:"
 )
 
-// cfgVal is the effective value of one git config key.
-type cfgVal struct{ value, scope string }
+// cfgVal is the effective value of one git config key. valueless marks a key
+// written without "=" (for a boolean, git reads that as true).
+type cfgVal struct {
+	value, scope string
+	valueless    bool
+}
 
 func gitRevParseCheck(path, cwd string) check.Check {
 	return check.Check{
@@ -103,12 +107,12 @@ func parseGitConfig(raw string, scoped bool, home string) map[string]cfgVal {
 			origin, kv = fields[i], fields[i+1]
 			scope = scopeFromOrigin(origin, home)
 		}
-		key, value, _ := strings.Cut(kv, "\n")
+		key, value, hasValue := strings.Cut(kv, "\n")
 		key = strings.ToLower(key)
 		if key == "" {
 			continue
 		}
-		out[key] = cfgVal{value: value, scope: cleanScope(scope)}
+		out[key] = cfgVal{value: value, scope: cleanScope(scope), valueless: !hasValue}
 	}
 	return out
 }
@@ -159,6 +163,25 @@ func emailClass(email string) string {
 	return "other"
 }
 
+// autocrlfValue normalizes core.autocrlf the way git reads it: any boolean
+// spelling, "input", and a key with no value (true). Verified with git 2.43.
+func autocrlfValue(v cfgVal) string {
+	if v.valueless {
+		return "true"
+	}
+	switch strings.ToLower(strings.TrimSpace(v.value)) {
+	case "":
+		return ""
+	case "true", "yes", "on", "1":
+		return "true"
+	case "false", "no", "off", "0":
+		return "false"
+	case "input":
+		return "input"
+	}
+	return "other"
+}
+
 func oneOf(v string, allowed ...string) string {
 	v = strings.ToLower(strings.TrimSpace(v))
 	if v == "" {
@@ -199,13 +222,17 @@ func buildGit(sys System, rev string, cfg map[string]cfgVal) Git {
 	if email.value != "" {
 		g.Identity.EmailScope = email.scope
 	}
-	g.Autocrlf = oneOf(cfg["core.autocrlf"].value, "true", "false", "input")
+	g.Autocrlf = autocrlfValue(cfg["core.autocrlf"])
 	g.Eol = oneOf(cfg["core.eol"].value, "lf", "crlf", "native")
 	g.IdentityEnv = []string{}
 	for _, k := range gitIdentityEnv {
 		if sys.Getenv(k) != "" {
 			g.IdentityEnv = append(g.IdentityEnv, k)
 		}
+	}
+	// EMAIL only matters when user.email is not set (config wins over it).
+	if email.value == "" && sys.Getenv("EMAIL") != "" {
+		g.IdentityEnv = append(g.IdentityEnv, "EMAIL")
 	}
 	return g
 }

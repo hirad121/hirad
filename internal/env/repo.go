@@ -28,7 +28,6 @@ func firstPath(t Tool) string {
 
 func notCheckedGit(sys System, detail string) Git {
 	g := Git{Status: string(check.StatusNotChecked), Detail: detail, IdentityEnv: []string{}}
-	g.Identity.EmailClass = "unset"
 	for _, k := range gitIdentityEnv {
 		if sys.Getenv(k) != "" {
 			g.IdentityEnv = append(g.IdentityEnv, k)
