@@ -46,8 +46,12 @@ func repoFindings(r Report) []Finding {
 				`Set it: git config --global user.name "Your Name" and git config --global user.email "you@users.noreply.github.com"`)
 		}
 		if g.Identity.EmailClass == "other" {
-			add("git_email_not_noreply", SeverityInfo, "commits carry a personal email address (not a GitHub noreply address)",
-				"If you publish commits, a noreply address (GitHub Settings > Emails) keeps the real one private.")
+			where := ""
+			if g.Identity.EmailScope != "" {
+				where = ", set in the " + g.Identity.EmailScope + " config"
+			}
+			add("git_email_not_noreply", SeverityInfo, "commits carry a personal email address (not a GitHub noreply address)"+where,
+				"If you publish commits, use your GitHub noreply address (Settings > Emails shows it). For this repo only: git config user.email <noreply address>")
 		}
 		if len(g.IdentityEnv) > 0 {
 			add("git_identity_from_env", SeverityInfo,

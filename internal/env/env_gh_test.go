@@ -48,6 +48,24 @@ const ghRealInvalid = `github.com
   - The token in GH_TOKEN is invalid.
 `
 
+// CAPTURED on the owner's PC, gh 2.106.0 on Windows, with an invalid GH_TOKEN:
+// the same lines as gh 2.89 plus one Error line carrying the API response.
+const ghReal2106Invalid = "github.com\r\n" +
+	"  X Failed to log in to github.com using token (GH_TOKEN)\r\n" +
+	"  - Active account: true\r\n" +
+	"  - The token in GH_TOKEN is invalid.\r\n" +
+	"  - Error: non-200 OK status code: 401 Unauthorized body: \"{\\r\\n  \\\"message\\\": \\\"Bad credentials\\\",\\r\\n  \\\"status\\\": \\\"401\\\"\\r\\n}\"\r\n"
+
+func TestParseGHAuthRealWindowsFailure(t *testing.T) {
+	a := parseGHAuth(1, ghReal2106Invalid)
+	if a.Status != "invalid" || a.Host != "github.com" || a.TokenSource != "GH_TOKEN" || a.Login != "" {
+		t.Errorf("%+v", a)
+	}
+	if b, _ := json.Marshal(a); strings.Contains(string(b), "Bad credentials") || strings.Contains(string(b), "401") {
+		t.Errorf("the API response must not be copied: %s", b)
+	}
+}
+
 func TestParseGHAuth(t *testing.T) {
 	for _, c := range []struct {
 		name         string

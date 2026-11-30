@@ -141,8 +141,19 @@ func TestEmailClasses(t *testing.T) {
 	}
 	s := withConfig(inRepo(gitSys(), true),
 		rec("global", "file:/home/me/.gitconfig", "user.name", "N"), rec("global", "file:/home/me/.gitconfig", "user.email", "me@example.com"))
-	if r := collect(s); !hasFinding(r, "git_email_not_noreply") || sev(r, "git_email_not_noreply") != SeverityInfo {
+	r := collect(s)
+	if !hasFinding(r, "git_email_not_noreply") || sev(r, "git_email_not_noreply") != SeverityInfo {
 		t.Errorf("a personal address is an info finding: %v", findingRules(r))
+	}
+	// It says where the address comes from, because the fix differs (per repo vs global).
+	var f Finding
+	for _, x := range r.Findings {
+		if x.Rule == "git_email_not_noreply" {
+			f = x
+		}
+	}
+	if !strings.Contains(f.Message, "set in the global config") || !strings.Contains(f.Hint, "git config user.email <noreply address>") {
+		t.Errorf("finding: %+v", f)
 	}
 }
 
