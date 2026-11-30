@@ -5,6 +5,7 @@ package env
 import (
 	"context"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -29,7 +30,7 @@ func (Host) Native() Native {
 	if v, err := syscall.SysctlUint32("sysctl.proc_translated"); err == nil && v == 1 {
 		translated = true
 	}
-	n.Machine = darwinMachine(goarch(), translated)
+	n.Machine = darwinMachine(runtime.GOARCH, translated)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

@@ -421,11 +421,8 @@ func TestMacShimsAndHomebrew(t *testing.T) {
 type refusingExec struct{ t *testing.T }
 
 func (e refusingExec) LookPath(file string) (string, error) {
-	// A bare name (a tool the walk did not find) is resolved; a found file that
-	// the guard refuses must not be.
-	if strings.ContainsAny(file, `/\`) {
-		e.t.Errorf("LookPath(%q): a refused program must not even be resolved", file)
-	}
+	// Neither a refused file nor a tool the walk did not find may be resolved.
+	e.t.Errorf("LookPath(%q): nothing here may be resolved", file)
 	return "", exec.ErrNotFound
 }
 func (e refusingExec) Run(_ context.Context, path string, _, _ []string, _ string) (check.Output, error) {
@@ -563,8 +560,8 @@ func TestPathsAreRedactedCleanedAndASCIIInText(t *testing.T) {
 	}
 
 	win := fakeSystem{goos: "windows", goarch: "amd64", home: `C:\Users\me`, outs: map[string]string{},
-		env: map[string]string{"PATH": `C:\Users\Zoe\u00e9\bin`}}.withFiles("C:\\Users\\Zo\u00e9\\bin\\git.exe")
-	win.env["PATH"] = "C:\\Users\\Zo\u00e9\\bin"
+		env: map[string]string{}}.withFiles("D:\\tools\\Zo\u00e9\\bin\\git.exe")
+	win.env["PATH"] = "D:\\tools\\Zo\u00e9\\bin"
 	r = collect(win)
 	var buf bytes.Buffer
 	if err := RenderText(&buf, r); err != nil {
@@ -575,7 +572,7 @@ func TestPathsAreRedactedCleanedAndASCIIInText(t *testing.T) {
 			t.Fatalf("non-ASCII byte in text output:\n%s", buf.String())
 		}
 	}
-	if !strings.Contains(buf.String(), "C:\\Users\\Zo?\\bin\\git.exe") {
+	if !strings.Contains(buf.String(), "D:\\tools\\Zo?\\bin\\git.exe") {
 		t.Errorf("non-ASCII must become ?:\n%s", buf.String())
 	}
 	buf.Reset()
@@ -586,12 +583,12 @@ func TestPathsAreRedactedCleanedAndASCIIInText(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &back); err != nil {
 		t.Fatal(err)
 	}
-	if back.Tools[1].Hits[0].Path != "C:\\Users\\Zo\u00e9\\bin\\git.exe" {
+	if back.Tools[1].Hits[0].Path != "D:\\tools\\Zo\u00e9\\bin\\git.exe" {
 		t.Errorf("JSON keeps the real characters: %q", back.Tools[1].Hits[0].Path)
 	}
 
-	if got := displayPath(fakeSystem{home: "/home/me"}, "/home/mex/bin"); got != "/home/mex/bin" {
-		t.Errorf("a longer name that starts with the home path is not home: %q", got)
+	if got := displayPath(fakeSystem{home: "/home/me"}, "/home/mex/bin"); got != "~other/bin" {
+		t.Errorf("a longer name that starts with the home path is another account, not home: %q", got)
 	}
 	if got := displayPath(fakeSystem{home: `C:\Users\Me`}, `c:\users\me\x`); got != `~\x` {
 		t.Errorf("case-insensitive home: %q", got)
@@ -609,7 +606,8 @@ func TestEveryToolListedAndOrderStable(t *testing.T) {
 	var names []string
 	for _, tl := range r.Tools {
 		names = append(names, tl.Name)
-		if tl.Status != "missing" || tl.Hits == nil {
+		// Nothing was skipped, so a missing tool has nothing to apologise for.
+		if tl.Status != "missing" || tl.Hits == nil || tl.Detail != "" {
 			t.Errorf("%s: %+v", tl.Name, tl)
 		}
 	}
@@ -636,5 +634,161 @@ func TestHostFindsGo(t *testing.T) {
 	}
 	if r.Path.Entries == 0 {
 		t.Error("PATH entries")
+	}
+}
+
+func TestToolNotFoundByTheWalkIsNeverResolvedByTheRunner(t *testing.T) {
+	// /usr/bin is entry 601: beyond the cap, so the walk never looks there. The
+	// runner must not look again (it would search entries the walk skipped on
+	// purpose, such as an offline share).
+	var dirs []string
+	for i := 0; i < 600; i++ {
+		dirs = append(dirs, fmt.Sprintf("/nope%d", i))
+	}
+	s := unixSys("linux", strings.Join(dirs, ":")+":/usr/bin", "/usr/bin/git")
+	r := Collect(context.Background(), s, "v", check.Options{Executor: refusingExec{t}})
+	g := tool(r, "git")
+	if g.Status != "missing" || !strings.Contains(g.Detail, "some entries are not searched") {
+		t.Errorf("git: %+v", g)
+	}
+
+	// An unreachable network entry is skipped, and says so for the tools it hides.
+	s = fakeSystem{goos: "windows", goarch: "amd64", env: map[string]string{"PATH": `\\server\share;C:\x`}}.withFiles(`\\server\share\git.exe`)
+	r = Collect(context.Background(), s, "v", check.Options{Executor: refusingExec{t}})
+	if g := tool(r, "git"); g.Status != "missing" || g.Detail == "" {
+		t.Errorf("git behind a network entry: %+v", g)
+	}
+}
+
+func TestOtherUsersHomeIsHidden(t *testing.T) {
+	sys := fakeSystem{home: `C:\Users\me`}
+	for in, want := range map[string]string{
+		`C:\Users\me\bin\x.exe`:              `~\bin\x.exe`,
+		`C:\Users\Zoe\bin\x.exe`:             `~other\bin\x.exe`,
+		`d:\users\zoe\bin\x.exe`:             `~other\bin\x.exe`,
+		`C:\Users\Public\bin\x.exe`:          `C:\Users\Public\bin\x.exe`,
+		`C:\Users\Default\x.exe`:             `C:\Users\Default\x.exe`,
+		`C:\Program Files\Git\git.exe`:       `C:\Program Files\Git\git.exe`,
+		"/home/zoe/bin/git":                  "~other/bin/git",
+		"/Users/zoe/bin/git":                 "~other/bin/git",
+		"/Users/Shared/bin/git":              "/Users/Shared/bin/git",
+		"/home/linuxbrew/.linuxbrew/bin/git": "/home/linuxbrew/.linuxbrew/bin/git",
+		"/usr/local/bin/git":                 "/usr/local/bin/git",
+	} {
+		if got := displayPath(sys, in); got != want {
+			t.Errorf("displayPath(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// Classification still sees the real path.
+	if classify("windows", "python3", `C:\Users\Zoe\AppData\Local\Microsoft\WindowsApps\python3.exe`) != ClassStoreAlias {
+		t.Error("classify must use the raw path")
+	}
+}
+
+func TestMissingToolsHaveNoTrailingSpacesAndPathUnsetIsSaid(t *testing.T) {
+	var buf bytes.Buffer
+	if err := RenderText(&buf, collect(fakeSystem{goos: "linux", goarch: "amd64"})); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, line := range strings.Split(out, "\n") {
+		if line != strings.TrimRight(line, " ") {
+			t.Errorf("trailing spaces: %q", line)
+		}
+	}
+	if !strings.Contains(out, "PATH       empty or not set") {
+		t.Errorf("unset PATH:\n%s", out)
+	}
+}
+
+func TestRenderTextToolStatuses(t *testing.T) {
+	r := Report{
+		OS: OS{Name: "linux", ArchBinary: "amd64"},
+		Tools: []Tool{
+			{Name: "git", Status: "broken", Detail: "exited with code 2: boom", Hits: []Hit{{Order: 1, Class: ClassOther, Path: "/a/git"}}},
+			{Name: "node", Status: "timed_out", Detail: "no answer within 5s", Hits: []Hit{{Order: 1, Class: ClassOther, Path: "/a/node"}}},
+			{Name: "go", Status: "ok", Version: "1.2.3", Duplicate: true, Hits: []Hit{
+				{Order: 1, Class: ClassOther, Path: "/1/go"}, {Order: 2, Class: ClassOther, Path: "/2/go"},
+				{Order: 3, Class: ClassOther, Path: "/3/go"}, {Order: 4, Class: ClassOther, Path: "/4/go"},
+				{Order: 5, Class: ClassOther, Path: "/5/go"}, {Order: 6, Class: ClassOther, Path: "/6/go"},
+			}},
+		},
+		Privileges: Privileges{Elevated: b(true)},
+	}
+	var buf bytes.Buffer
+	if err := RenderText(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	for _, want := range []string{"broken", "exited with code 2: boom", "timed out", "no answer within 5s",
+		"also: /2/go", "also: /4/go", "... and 2 more", "Elevated   yes"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "/5/go") || strings.Contains(out, "/6/go") {
+		t.Errorf("hits beyond the first four are summarised:\n%s", out)
+	}
+}
+
+func TestFindGitBashLocations(t *testing.T) {
+	cases := []struct {
+		name  string
+		env   map[string]string
+		files []string
+		want  string
+	}{
+		{"x86", map[string]string{"ProgramFiles(x86)": `C:\Program Files (x86)`}, []string{`C:\Program Files (x86)\Git\bin\bash.exe`}, `C:\Program Files (x86)\Git\bin\bash.exe`},
+		{"w6432", map[string]string{"ProgramW6432": `C:\PF`}, []string{`C:\PF\Git\bin\bash.exe`}, `C:\PF\Git\bin\bash.exe`},
+		{"per user", map[string]string{"LOCALAPPDATA": `C:\Users\me\AppData\Local`}, []string{`C:\Users\me\AppData\Local\Programs\Git\bin\bash.exe`}, `~\AppData\Local\Programs\Git\bin\bash.exe`},
+		{"first wins", map[string]string{"ProgramFiles": `C:\A`, "ProgramW6432": `C:\B`}, []string{`C:\A\Git\bin\bash.exe`, `C:\B\Git\bin\bash.exe`}, `C:\A\Git\bin\bash.exe`},
+		{"none", map[string]string{"ProgramFiles": `C:\A`}, nil, ""},
+		{"directory is not a file", map[string]string{"ProgramFiles": `C:\A`}, nil, ""},
+	}
+	for _, c := range cases {
+		s := fakeSystem{goos: "windows", goarch: "amd64", home: `C:\Users\me`, env: c.env}.withFiles(c.files...)
+		if c.name == "directory is not a file" {
+			s.stat[`c:\a\git\bin\bash.exe`] = FileState{Exists: true, Dir: true}
+		}
+		if got := findGitBash(s); got != c.want {
+			t.Errorf("%s: got %q want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestPathExtParsing(t *testing.T) {
+	s := fakeSystem{env: map[string]string{"PATHEXT": "exe; .CMD ;;  ;.Bat"}}
+	if got := strings.Join(pathExts(s), ","); got != ".exe,.cmd,.bat" {
+		t.Errorf("got %q", got)
+	}
+	s = fakeSystem{env: map[string]string{"PATHEXT": ".a;.b;.c;.d;.e;.f;.g;.h;.i;.j"}}
+	if got := pathExts(s); len(got) != 8 {
+		t.Errorf("cap at 8, got %v", got)
+	}
+	if got := strings.Join(pathExts(fakeSystem{}), ","); got != ".com,.exe,.bat,.cmd" {
+		t.Errorf("default %q", got)
+	}
+}
+
+func TestStripControlAndWindowsDistroEdges(t *testing.T) {
+	if got := stripControl("a\xffb\x00c\x7fd", 10); got != "abcd" {
+		t.Errorf("invalid UTF-8 and control characters: %q", got)
+	}
+	if got := stripControl(strings.Repeat("x", 500), 300); len(got) != 300 {
+		t.Errorf("cap: %d", len(got))
+	}
+	if windowsDistro(11, 30000, true) != "Windows" || windowsDistro(5, 2600, true) != "" {
+		t.Error("windowsDistro edges")
+	}
+}
+
+func TestTextShowsWhyAToolIsMissingWhenEntriesWereSkipped(t *testing.T) {
+	s := fakeSystem{goos: "windows", goarch: "amd64", env: map[string]string{"PATH": `\\server\share;C:\x`}}
+	var buf bytes.Buffer
+	if err := RenderText(&buf, collect(s)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "not found in the searched PATH entries; some entries are not searched") {
+		t.Errorf("the reason must be visible in text output:\n%s", buf.String())
 	}
 }

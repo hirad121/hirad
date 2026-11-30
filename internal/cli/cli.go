@@ -72,7 +72,7 @@ Exit codes:
   2  usage error
 `
 
-const envHelpText = `hirad env - show machine and shell facts (read-only)
+const envHelpText = `hirad env - show machine, shell and tool facts (read-only)
 
 Usage:
   hirad env [--json]
@@ -80,10 +80,17 @@ Usage:
 Options:
   --json    Print one JSON document on stdout instead of text (schema_version 1, draft)
 
-Reads facts only. It never installs, updates, starts or uploads anything.
+Reports the OS and architecture (and emulation), the shell and terminal, console
+encoding, administrator/root, WSL and containers, and the tools on PATH (every
+copy, where it comes from, the version of the first one) with findings and fix hints.
+
+It reads facts only. It never installs, updates or uploads anything, and it asks
+a tool for its version only with a fixed argument, never a Microsoft Store alias,
+the WSL launcher, a batch file or a macOS developer-tool shim without developer tools.
 
 Exit codes:
   0  success
+  1  interrupted (Ctrl+C): the report is incomplete
   2  usage error
 `
 
@@ -158,6 +165,10 @@ func runEnv(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	}
 	if err != nil {
 		return writeFailed(stderr, err)
+	}
+	if ctx.Err() != nil {
+		fmt.Fprintln(stderr, "hirad: interrupted: the report is incomplete")
+		return ExitFailed
 	}
 	return ExitOK
 }

@@ -59,16 +59,19 @@ func renderTools(bw *bufio.Writer, r Report) {
 	if skipped := r.Path.EmptyEntries + r.Path.RelativeEntries + r.Path.NetworkEntries; skipped > 0 {
 		pathLine += fmt.Sprintf(" (not searched: %d empty, %d relative, %d network)", r.Path.EmptyEntries, r.Path.RelativeEntries, r.Path.NetworkEntries)
 	}
+	if r.Path.Entries == 0 {
+		pathLine = "empty or not set"
+	}
 	fmt.Fprintf(bw, "  %-10s %s\n", "PATH", pathLine)
 	fmt.Fprintln(bw)
 	fmt.Fprintln(bw, "Tools (the first match on PATH runs)")
 	for _, t := range r.Tools {
-		fmt.Fprintf(bw, "  %-9s %-16s", t.Name, ascii(statusWord(t)))
+		line := fmt.Sprintf("  %-9s %-16s", t.Name, ascii(statusWord(t)))
 		if len(t.Hits) > 0 {
-			fmt.Fprintf(bw, " %s [%s]", ascii(t.Hits[0].Path), t.Hits[0].Class)
+			line += fmt.Sprintf(" %s [%s]", ascii(t.Hits[0].Path), t.Hits[0].Class)
 		}
-		fmt.Fprintln(bw)
-		if t.Status != "ok" && t.Status != "missing" && t.Detail != "" {
+		fmt.Fprintln(bw, strings.TrimRight(line, " "))
+		if t.Status != "ok" && t.Detail != "" {
 			fmt.Fprintf(bw, "  %-9s %-16s %s\n", "", "", ascii(t.Detail))
 		}
 		for i, h := range t.Hits[min(1, len(t.Hits)):] {

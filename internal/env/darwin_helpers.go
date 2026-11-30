@@ -1,11 +1,6 @@
 package env
 
-import (
-	"runtime"
-	"strings"
-)
-
-func goarch() string { return runtime.GOARCH }
+import "strings"
 
 // darwinMachine derives the machine from the build architecture: an arm64
 // build runs on Apple Silicon; an amd64 build runs on Intel unless Rosetta

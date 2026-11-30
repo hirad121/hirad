@@ -432,7 +432,7 @@ func TestShellKind(t *testing.T) {
 	for in, want := range map[string]string{
 		"": "", "powershell.exe": "powershell", "PowerShell.EXE": "powershell", "pwsh": "pwsh", "cmd.exe": "cmd",
 		"bash": "bash", "zsh": "zsh", "fish": "fish", "sh": "sh", "dash": "dash", "nu": "nu", "nushell": "nu",
-		"node": "other", "claude": "other", "Code.exe": "other",
+		"node": "other", "agentd": "other", "Code.exe": "other",
 	} {
 		if got := shellKind(in); got != want {
 			t.Errorf("shellKind(%q) = %q, want %q", in, got, want)

@@ -146,16 +146,24 @@ func collectTools(ctx context.Context, sys System, opts check.Options) ([]Tool, 
 	// it (LookPath) could itself touch a Store alias, and the answer is known.
 	refused := make([]string, len(toolSpecs))
 	var checks []check.Check
-	index := make([]int, len(toolSpecs)) // tool -> position in checks, -1 when refused
+	// tool -> position in checks; -1 refused by the guard, -2 not found by the walk.
+	index := make([]int, len(toolSpecs))
+	// Entries the walk did not search (network, beyond the cap): a "missing"
+	// tool might be there, so say so.
+	partial := info.NetworkEntries > 0 || len(dirs) > maxPathEntries
 	for i, s := range toolSpecs {
-		program := s.name
 		guard := toolGuard(sys.GOOS(), s.name, sys.DevToolsInstalled)
-		if h := hits[s.name]; len(h) > 0 {
-			program = h[0].path // run exactly the file the walk found first
-			if refused[i] = guard(program); refused[i] != "" {
-				index[i] = -1
-				continue
-			}
+		h := hits[s.name]
+		if len(h) == 0 {
+			// Not on the searched PATH: do not let the runner look again (it would
+			// also search entries the walk skipped on purpose, such as an offline share).
+			index[i] = -2
+			continue
+		}
+		program := h[0].path // run exactly the file the walk found first
+		if refused[i] = guard(program); refused[i] != "" {
+			index[i] = -1
+			continue
 		}
 		index[i] = len(checks)
 		checks = append(checks, check.Check{
@@ -168,15 +176,21 @@ func collectTools(ctx context.Context, sys System, opts check.Options) ([]Tool, 
 
 	for i, s := range toolSpecs {
 		t := Tool{Name: s.name, Hits: []Hit{}}
-		if index[i] < 0 {
+		switch {
+		case index[i] == -2:
+			t.Status = string(check.StatusMissing)
+			if partial {
+				t.Detail = "not found in the searched PATH entries; some entries are not searched"
+			}
+		case index[i] == -1:
 			t.Status, t.Detail = string(check.StatusNotChecked), refused[i]
-		} else {
+		default:
 			r := results[index[i]]
 			t.Status, t.Version = string(r.Status), r.Version
 			if r.Status != check.StatusOK && r.Status != check.StatusMissing {
 				t.Detail = displayText(sys, r.Detail)
 			}
-			if r.Status == check.StatusMissing && len(hits[s.name]) > 0 {
+			if r.Status == check.StatusMissing {
 				// The walk saw a file but the system cannot resolve it.
 				t.Status, t.Detail = string(check.StatusBroken), "found on PATH but the system could not resolve it"
 			}
@@ -219,7 +233,26 @@ func displayPath(sys System, p string) string {
 			p = "~" + rest
 		}
 	}
-	return stripControl(p, 300)
+	return stripControl(otherHome(p), 300)
+}
+
+// otherUserDir matches the start of another account's profile folder.
+var otherUserDir = regexp.MustCompile(`(?i)^(?:[a-z]:\\users\\|/home/|/users/)([^\\/]+)`)
+
+// notAUser are folders under Users or home that are not accounts.
+var notAUser = map[string]bool{
+	"public": true, "default": true, "default user": true, "all users": true,
+	"shared": true, "linuxbrew": true,
+}
+
+// otherHome hides the account name in a path under someone else's profile
+// folder (a PATH entry of another user, or of root's helper account).
+func otherHome(p string) string {
+	m := otherUserDir.FindStringSubmatch(p)
+	if m == nil || notAUser[strings.ToLower(m[1])] {
+		return p
+	}
+	return "~other" + p[len(m[0]):]
 }
 
 // displayText redacts the home directory inside free text (a tool's error).

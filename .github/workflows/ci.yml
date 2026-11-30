@@ -113,6 +113,15 @@ jobs:
           ./hirad-ci env --json > env.json
           head -c 300 env.json
 
+      # The macOS and Windows-on-ARM code is build-tagged; vet every target so a
+      # break there cannot hide until a native runner exists.
+      - name: Vet all release targets
+        if: runner.os == 'Linux'
+        run: |
+          for t in windows/amd64 windows/arm64 darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 freebsd/amd64; do
+            GOOS="${t%/*}" GOARCH="${t#*/}" CGO_ENABLED=0 go vet ./... || exit 1
+          done
+
   vuln:
     name: govulncheck
     runs-on: ubuntu-24.04

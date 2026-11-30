@@ -86,3 +86,16 @@ func TestHelpListsEnv(t *testing.T) {
 		t.Errorf("help does not list env:\n%s", o.String())
 	}
 }
+
+func TestEnvInterruptedIsNotSuccess(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // Ctrl+C before or during the run
+	var o, e bytes.Buffer
+	code := run(ctx, []string{"env"}, &o, &e, deps{sys: fakeSys{"linux", "arm64"}})
+	if code != ExitFailed {
+		t.Errorf("code %d, want %d", code, ExitFailed)
+	}
+	if !strings.Contains(e.String(), "interrupted") || !strings.Contains(o.String(), "hirad env") {
+		t.Errorf("stderr %q stdout %q: the partial report is still printed", e.String(), o.String())
+	}
+}
