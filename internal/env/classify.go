@@ -53,6 +53,20 @@ func classify(goos, tool, path string) string {
 	return ClassOther
 }
 
+// installRoot names the installation a path belongs to, so several entry points
+// of one install (Git for Windows puts bin, cmd, usr\bin and ucrt64\bin on PATH)
+// count once. Everything else is its own install.
+func installRoot(goos, path string) string {
+	if goos == "windows" {
+		p := strings.ToLower(strings.ReplaceAll(path, "/", `\`))
+		if i := strings.Index(p, `\git\`); i >= 0 {
+			return p[:i+len(`\git\`)]
+		}
+		return p
+	}
+	return path
+}
+
 func hasAnyPrefix(s string, prefixes ...string) bool {
 	for _, p := range prefixes {
 		if strings.HasPrefix(s, p) {

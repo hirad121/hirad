@@ -8,18 +8,16 @@ import (
 
 // toolFindings turns the PATH facts into advice: a WSL bash, duplicate
 // installs, Store aliases, missing macOS developer tools, relative PATH entries.
-// userInstalled counts the copies a person installed: not the operating
+// userInstalled counts the installations a person made: not the operating
 // system's own, not a Store alias, not the WSL launcher.
 func userInstalled(t Tool) int {
-	n := 0
-	for _, h := range t.Hits {
-		switch h.Class {
+	return installs(t, func(class string) bool {
+		switch class {
 		case ClassSystem, ClassSystemShim, ClassStoreAlias, ClassWSLLauncher:
-		default:
-			n++
+			return false
 		}
-	}
-	return n
+		return true
+	})
 }
 
 func toolFindings(r Report) []Finding {

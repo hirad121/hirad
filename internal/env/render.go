@@ -63,20 +63,20 @@ func renderTools(bw *bufio.Writer, r Report) {
 	fmt.Fprintln(bw)
 	fmt.Fprintln(bw, "Tools (the first match on PATH runs)")
 	for _, t := range r.Tools {
-		fmt.Fprintf(bw, "  %-9s %-10s", t.Name, ascii(statusWord(t)))
+		fmt.Fprintf(bw, "  %-9s %-16s", t.Name, ascii(statusWord(t)))
 		if len(t.Hits) > 0 {
 			fmt.Fprintf(bw, " %s [%s]", ascii(t.Hits[0].Path), t.Hits[0].Class)
 		}
 		fmt.Fprintln(bw)
 		if t.Status != "ok" && t.Status != "missing" && t.Detail != "" {
-			fmt.Fprintf(bw, "  %-9s %-10s %s\n", "", "", ascii(t.Detail))
+			fmt.Fprintf(bw, "  %-9s %-16s %s\n", "", "", ascii(t.Detail))
 		}
 		for i, h := range t.Hits[min(1, len(t.Hits)):] {
 			if i == 3 {
-				fmt.Fprintf(bw, "  %-9s %-10s ... and %d more\n", "", "", len(t.Hits)-4)
+				fmt.Fprintf(bw, "  %-9s %-16s ... and %d more\n", "", "", len(t.Hits)-4)
 				break
 			}
-			fmt.Fprintf(bw, "  %-9s %-10s also: %s [%s]\n", "", "", ascii(h.Path), h.Class)
+			fmt.Fprintf(bw, "  %-9s %-16s also: %s [%s]\n", "", "", ascii(h.Path), h.Class)
 		}
 	}
 }

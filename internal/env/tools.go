@@ -17,8 +17,8 @@ type Tool struct {
 	Name      string `json:"name"`
 	Status    string `json:"status"` // ok, missing, broken, timed_out, not_checked
 	Version   string `json:"version"`
-	Detail    string `json:"detail"` // why the version is unknown (empty when ok or missing)
-	Duplicate bool   `json:"duplicate"`
+	Detail    string `json:"detail"`    // why the version is unknown (empty when ok or missing)
+	Duplicate bool   `json:"duplicate"` // found in two or more installations
 	Hits      []Hit  `json:"hits"`
 }
 
@@ -27,6 +27,7 @@ type Hit struct {
 	Order int    `json:"order"` // 1 is the one that runs
 	Class string `json:"class"`
 	Path  string `json:"path"` // home replaced by ~, control characters removed
+	root  string // installation, so entry points of one install count once
 }
 
 // PathInfo describes PATH itself.
@@ -105,6 +106,17 @@ func toolGuard(goos, tool string, installed func() bool) func(string) string {
 	}
 }
 
+// installs counts the distinct installations among the hits whose class passes.
+func installs(t Tool, counts func(class string) bool) int {
+	seen := map[string]bool{}
+	for _, h := range t.Hits {
+		if counts(h.Class) {
+			seen[h.root] = true
+		}
+	}
+	return len(seen)
+}
+
 func toolNames() []string {
 	names := make([]string, len(toolSpecs))
 	for i, s := range toolSpecs {
@@ -151,9 +163,10 @@ func collectTools(ctx context.Context, sys System, opts check.Options) ([]Tool, 
 			t.Detail = displayText(sys, r.Detail)
 		}
 		for n, h := range hits[s.name] {
-			t.Hits = append(t.Hits, Hit{Order: n + 1, Class: h.class, Path: displayPath(sys, h.path)})
+			t.Hits = append(t.Hits, Hit{Order: n + 1, Class: h.class, Path: displayPath(sys, h.path), root: installRoot(sys.GOOS(), h.path)})
 		}
-		t.Duplicate = len(t.Hits) > 1
+		// A Store alias or the WSL launcher is not an installation of the tool.
+		t.Duplicate = installs(t, func(c string) bool { return c != ClassStoreAlias && c != ClassWSLLauncher }) > 1
 		tools[i] = t
 	}
 	return tools, info

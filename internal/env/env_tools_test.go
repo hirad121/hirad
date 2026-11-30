@@ -110,6 +110,38 @@ func TestOwnerWindowsSituation(t *testing.T) {
 	}
 }
 
+// The windows-latest runner: Git for Windows puts four entry points of ONE
+// install on PATH. That is not a duplicate.
+func TestOneGitForWindowsInstallIsNotADuplicate(t *testing.T) {
+	root := `C:\Program Files\Git`
+	s := fakeSystem{
+		goos: "windows", goarch: "amd64",
+		env: map[string]string{"PATH": strings.Join([]string{root + `\ucrt64\bin`, root + `\usr\bin`, root + `\bin`, root + `\cmd`, `C:\Windows\system32`}, ";")},
+		outs: map[string]string{
+			root + `\ucrt64\bin\git.exe|--version`: "git version 2.56.1.windows.1\n",
+			root + `\usr\bin\bash.exe|--version`:   "GNU bash, version 5.3.15(1)-release\n",
+		},
+	}.withFiles(root+`\ucrt64\bin\git.exe`, root+`\bin\git.exe`, root+`\cmd\git.exe`,
+		root+`\usr\bin\bash.exe`, root+`\bin\bash.exe`, `C:\Windows\system32\bash.exe`)
+	r := collect(s)
+	git, bash := tool(r, "git"), tool(r, "bash")
+	if len(git.Hits) != 3 || git.Duplicate {
+		t.Errorf("git: one install, three entry points: %+v", git)
+	}
+	if len(bash.Hits) != 3 || bash.Duplicate || bash.Hits[0].Class != ClassGitBash {
+		t.Errorf("bash: Git Bash and a WSL launcher are not duplicate installs: %+v", bash)
+	}
+	if hasFinding(r, "duplicate_tool") || hasFinding(r, "bash_is_wsl") {
+		t.Errorf("findings: %v", findingRules(r))
+	}
+	if installRoot("windows", root+`\cmd\git.exe`) != installRoot("windows", `c:/program files/git/bin/git.exe`) {
+		t.Error("installRoot must ignore case and slash style")
+	}
+	if installRoot("windows", `C:\a\x.exe`) == installRoot("windows", `C:\b\x.exe`) || installRoot("linux", "/a/x") == installRoot("linux", "/b/x") {
+		t.Error("other paths are their own install")
+	}
+}
+
 func TestGitBashOnPathIsNotReportedMissing(t *testing.T) {
 	s := ownerWindows()
 	s.env["PATH"] = `C:\Program Files\Git\bin;` + s.env["PATH"]
