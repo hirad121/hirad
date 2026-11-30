@@ -3,6 +3,12 @@
 // updates, starts or uploads anything.
 package env
 
+import (
+	"context"
+
+	"github.com/hirad121/hirad/internal/check"
+)
+
 // SchemaVersion is the version of the JSON output. It is not frozen until the
 // first release that ships `hirad env`; after that, changing a field name,
 // type or meaning requires a new version, and adding a field does not.
@@ -27,6 +33,8 @@ type Report struct {
 	Shell         Shell      `json:"shell"`
 	Console       Console    `json:"console"`
 	Privileges    Privileges `json:"privileges"`
+	Path          PathInfo   `json:"path"`
+	Tools         []Tool     `json:"tools"`
 	Findings      []Finding  `json:"findings"`
 }
 
@@ -70,8 +78,9 @@ type Finding struct {
 }
 
 // Collect runs every probe and returns the report. It does not fail: a probe
-// that cannot answer leaves its field empty.
-func Collect(sys System, toolVersion string) Report {
+// that cannot answer leaves its field empty. opts configures the runner that
+// asks tools for their version (zero value: real processes, safe defaults).
+func Collect(ctx context.Context, sys System, toolVersion string, opts check.Options) Report {
 	native := sys.Native()
 	r := Report{
 		SchemaVersion: SchemaVersion,
@@ -83,6 +92,7 @@ func Collect(sys System, toolVersion string) Report {
 		Console:       collectConsole(sys, native),
 		Privileges:    Privileges{Elevated: native.Elevated},
 	}
+	r.Tools, r.Path = collectTools(ctx, sys, opts)
 	r.Findings = findings(r)
 	return r
 }

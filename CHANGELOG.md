@@ -5,9 +5,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- `hirad doctor`: on macOS, `git`, `python3` and `pip` are not run when they are developer-tool shims and developer tools cannot be confirmed (they would open an install dialog). JSON output keeps `>`, `<` and `&` unescaped.
+
 ### Added
 - `hirad env [--json]` (in development): read-only machine facts for people and AI agents. Only the
-  OS, architecture (including emulation), shell, terminal, console encoding, elevation, WSL and container so far; the
+  OS, architecture (including emulation), shell, terminal, console encoding, elevation, WSL, container and tools on PATH so far; the
   JSON schema is a draft until it ships in a release.
 
 ## [0.1.0] - 2026-11-29

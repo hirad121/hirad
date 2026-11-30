@@ -19,6 +19,10 @@ func (fakeSys) Getenv(string) string            { return "" }
 func (fakeSys) ReadFile(string) ([]byte, error) { return nil, errors.New("no files") }
 func (fakeSys) Exists(string) bool              { return false }
 func (fakeSys) Native() env.Native              { return env.Native{} }
+func (fakeSys) Stat(string) env.FileState       { return env.FileState{} }
+func (fakeSys) SameFile(string, string) bool    { return false }
+func (fakeSys) HomeDir() string                 { return "" }
+func (fakeSys) DevToolsInstalled() bool         { return true }
 
 func runEnvCmd(t *testing.T, args ...string) (code int, out, errOut string) {
 	t.Helper()

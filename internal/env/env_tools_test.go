@@ -1,0 +1,502 @@
+package env
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/hirad121/hirad/internal/check"
+)
+
+func tool(r Report, name string) Tool {
+	for _, t := range r.Tools {
+		if t.Name == name {
+			return t
+		}
+	}
+	panic("no tool " + name)
+}
+
+func classes(t Tool) string {
+	var c []string
+	for _, h := range t.Hits {
+		c = append(c, h.Class)
+	}
+	return strings.Join(c, ",")
+}
+
+func hasFinding(r Report, rule string) bool { return hasRule(r, rule) }
+
+// ownerWindows is the situation found on the owner's PC: WSL bash first on PATH,
+// Git Bash installed but not on PATH, a Store python3 alias, two npm installs.
+func ownerWindows() fakeSystem {
+	s := fakeSystem{
+		goos: "windows", goarch: "amd64", home: `C:\Users\hirad`,
+		env: map[string]string{
+			"PATH": strings.Join([]string{
+				`C:\Program Files\Git\cmd`, `C:\WINDOWS\system32`,
+				`C:\Users\hirad\AppData\Local\Microsoft\WindowsApps`, `C:\Program Files\nodejs`,
+				`C:\Users\hirad\AppData\Roaming\npm`, `C:\Python310`,
+			}, ";"),
+			"ProgramFiles": `C:\Program Files`,
+		},
+		outs: map[string]string{
+			`C:\Program Files\Git\cmd\git.exe|--version`: "git version 2.46.0.windows.1\n",
+			`C:\Program Files\nodejs\node.exe|--version`: "v26.13.1\n",
+			`C:\Python310\python.exe|--version`:          "Python 3.10.11\n",
+		},
+	}
+	return s.withFiles(
+		`C:\Program Files\Git\cmd\git.exe`, `C:\WINDOWS\system32\bash.exe`,
+		`C:\Users\hirad\AppData\Local\Microsoft\WindowsApps\python3.exe`,
+		`C:\Program Files\nodejs\node.exe`, `C:\Program Files\nodejs\npm.cmd`,
+		`C:\Users\hirad\AppData\Roaming\npm\npm.cmd`, `C:\Python310\python.exe`,
+		`C:\Program Files\Git\bin\bash.exe`)
+}
+
+func TestOwnerWindowsSituation(t *testing.T) {
+	r := collect(ownerWindows())
+	if r.Path.Entries != 6 || r.Path.RelativeEntries != 0 || r.Path.NetworkEntries != 0 {
+		t.Errorf("path: %+v", r.Path)
+	}
+	if got := tool(r, "git"); got.Status != "ok" || got.Version != "2.46.0.windows.1" || classes(got) != ClassOther {
+		t.Errorf("git: %+v", got)
+	}
+	bash := tool(r, "bash")
+	if bash.Status != "not_checked" || bash.Detail != reasonWSL || classes(bash) != ClassWSLLauncher {
+		t.Errorf("bash must be refused as the WSL launcher: %+v", bash)
+	}
+	py3 := tool(r, "python3")
+	if py3.Status != "not_checked" || py3.Detail != check.ReasonStoreAlias || classes(py3) != ClassStoreAlias {
+		t.Errorf("python3: %+v", py3)
+	}
+	if py3.Hits[0].Path != `~\AppData\Local\Microsoft\WindowsApps\python3.exe` {
+		t.Errorf("home must be redacted: %q", py3.Hits[0].Path)
+	}
+	if py := tool(r, "python"); py.Status != "ok" || py.Version != "3.10.11" {
+		t.Errorf("python: %+v", py)
+	}
+	npm := tool(r, "npm")
+	if npm.Status != "not_checked" || npm.Detail != reasonBatch || !npm.Duplicate || len(npm.Hits) != 2 {
+		t.Errorf("npm: %+v", npm)
+	}
+	if n := tool(r, "node"); n.Status != "ok" || n.Version != "26.13.1" {
+		t.Errorf("node: %+v", n)
+	}
+	for _, name := range []string{"gh", "go", "docker"} {
+		if got := tool(r, name); got.Status != "missing" || got.Hits == nil || len(got.Hits) != 0 || got.Detail != "" {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	for _, rule := range []string{"bash_is_wsl", "git_bash_not_on_path", "duplicate_tool", "store_alias_first"} {
+		if !hasFinding(r, rule) {
+			t.Errorf("missing finding %s: %v", rule, findingRules(r))
+		}
+	}
+	if r.Path.GitBash != `C:\Program Files\Git\bin\bash.exe` {
+		t.Errorf("git bash: %q", r.Path.GitBash)
+	}
+	for _, f := range r.Findings {
+		if f.Rule == "bash_is_wsl" && !strings.Contains(f.Hint, `& 'C:\Program Files\Git\bin\bash.exe' script.sh`) {
+			t.Errorf("hint should name Git Bash: %q", f.Hint)
+		}
+	}
+	if hasFinding(r, "relative_path_entry") {
+		t.Error("no relative entries here")
+	}
+}
+
+func TestGitBashOnPathIsNotReportedMissing(t *testing.T) {
+	s := ownerWindows()
+	s.env["PATH"] = `C:\Program Files\Git\bin;` + s.env["PATH"]
+	s.outs[`C:\Program Files\Git\bin\bash.exe|--version`] = "GNU bash, version 5.2.26(1)-release (x86_64-pc-msys)\n"
+	r := collect(s)
+	bash := tool(r, "bash")
+	if bash.Status != "ok" || bash.Version != "5.2.26" || bash.Hits[0].Class != ClassGitBash || len(bash.Hits) != 2 {
+		t.Errorf("bash: %+v", bash)
+	}
+	if hasFinding(r, "bash_is_wsl") || hasFinding(r, "git_bash_not_on_path") {
+		t.Errorf("findings: %v", findingRules(r))
+	}
+	// A WSL launcher shadowed by Git Bash is not a duplicate install worth a finding.
+	if hasFinding(r, "duplicate_tool") && userInstalled(bash) >= 2 {
+		t.Error("WSL launcher must not count as an installed copy")
+	}
+}
+
+func unixSys(goos string, path string, files ...string) fakeSystem {
+	return fakeSystem{goos: goos, goarch: "amd64", env: map[string]string{"PATH": path}, outs: map[string]string{}}.withFiles(files...)
+}
+
+func TestSymlinkAndRepeatedEntriesAreNotDuplicates(t *testing.T) {
+	s := unixSys("linux", "/usr/bin:/bin:/usr/bin:/usr/local/bin", "/usr/bin/git", "/bin/git", "/usr/local/bin/git")
+	s.ids = map[string]string{"/bin/git": "/usr/bin/git"} // /bin is a symlink to /usr/bin
+	s.outs["/usr/bin/git|--version"] = "git version 2.43.0\n"
+	g := tool(collect(s), "git")
+	if len(g.Hits) != 2 || g.Hits[0].Path != "/usr/bin/git" || g.Hits[1].Path != "/usr/local/bin/git" {
+		t.Errorf("hits: %+v", g.Hits)
+	}
+	if g.Hits[0].Order != 1 || g.Hits[1].Order != 2 {
+		t.Errorf("order: %+v", g.Hits)
+	}
+
+	s = unixSys("linux", "/usr/bin:/bin:/usr/bin", "/usr/bin/git", "/bin/git")
+	s.ids = map[string]string{"/bin/git": "/usr/bin/git"}
+	s.outs["/usr/bin/git|--version"] = "git version 2.43.0\n"
+	if g := tool(collect(s), "git"); len(g.Hits) != 1 || g.Duplicate {
+		t.Errorf("one file via several entries is one hit: %+v", g)
+	}
+}
+
+func TestSystemCopyShadowedByInstalledCopyIsNotAFinding(t *testing.T) {
+	s := unixSys("linux", "/usr/local/bin:/usr/bin", "/usr/local/bin/python", "/usr/bin/python")
+	s.outs["/usr/local/bin/python|--version"] = "Python 3.13.1\n"
+	r := collect(s)
+	if p := tool(r, "python"); !p.Duplicate || len(p.Hits) != 2 {
+		t.Errorf("duplicate is a fact: %+v", p)
+	}
+	if hasFinding(r, "duplicate_tool") {
+		t.Errorf("a system copy under an installed one is normal: %v", findingRules(r))
+	}
+	s = unixSys("linux", "/usr/local/bin:/opt/py/bin:/usr/bin", "/usr/local/bin/python", "/opt/py/bin/python", "/usr/bin/python")
+	s.outs["/usr/local/bin/python|--version"] = "Python 3.13.1\n"
+	if r := collect(s); !hasFinding(r, "duplicate_tool") {
+		t.Errorf("two installed copies: %v", findingRules(r))
+	}
+}
+
+func TestNonExecutableAndDirectoriesAreNotHits(t *testing.T) {
+	s := unixSys("linux", "/a:/b:/c", "/c/git")
+	s.stat["/a/git"] = FileState{Exists: true, Executable: false}
+	s.stat["/b/git"] = FileState{Exists: true, Dir: true, Executable: true}
+	s.outs["/c/git|--version"] = "git version 2.1.0\n"
+	g := tool(collect(s), "git")
+	if len(g.Hits) != 1 || g.Hits[0].Path != "/c/git" {
+		t.Errorf("hits: %+v", g.Hits)
+	}
+}
+
+func TestWindowsPathExtOrder(t *testing.T) {
+	s := fakeSystem{goos: "windows", goarch: "amd64", env: map[string]string{"PATH": `C:\bin`}, outs: map[string]string{}}.
+		withFiles(`C:\bin\git.cmd`, `C:\bin\git.exe`)
+	g := tool(collect(s), "git")
+	if len(g.Hits) != 1 || g.Hits[0].Path != `C:\bin\git.exe` {
+		t.Errorf("default PATHEXT tries .exe before .cmd: %+v", g.Hits)
+	}
+	s.env["PATHEXT"] = ".CMD;.EXE"
+	g = tool(collect(s), "git")
+	if len(g.Hits) != 1 || g.Hits[0].Path != `C:\bin\git.cmd` {
+		t.Errorf("PATHEXT order must win: %+v", g.Hits)
+	}
+	if g.Status != "not_checked" || g.Detail != reasonBatch {
+		t.Errorf("a .cmd is never run: %+v", g)
+	}
+	// Windows file names are case-insensitive.
+	s = fakeSystem{goos: "windows", goarch: "amd64", env: map[string]string{"PATH": `c:\BIN`}, outs: map[string]string{}}.withFiles(`C:\bin\GIT.EXE`)
+	if g := tool(collect(s), "git"); len(g.Hits) != 1 {
+		t.Errorf("case-insensitive: %+v", g.Hits)
+	}
+}
+
+func TestRelativeEmptyAndNetworkEntriesAreNeverSearched(t *testing.T) {
+	var calls []string
+	s := fakeSystem{goos: "windows", goarch: "amd64", statCalls: &calls, outs: map[string]string{},
+		env: map[string]string{"PATH": `;.;bin;C:;\\server\share;"C:\good";\\?\C:\local`}}.
+		withFiles(`C:\good\git.exe`, `\\?\C:\local\git.exe`)
+	s.stat[`\\server\share\git.exe`] = FileState{Exists: true, Executable: true}
+	s.stat[`bin\git.exe`] = FileState{Exists: true, Executable: true}
+	r := collect(s)
+	if r.Path.Entries != 7 || r.Path.RelativeEntries != 4 || r.Path.NetworkEntries != 1 {
+		t.Errorf("path: %+v", r.Path)
+	}
+	for _, c := range calls {
+		if strings.HasPrefix(c, `\\server`) || strings.HasPrefix(strings.ToLower(c), "bin") || strings.HasPrefix(c, `.\`) || strings.HasPrefix(c, `C:git`) {
+			t.Errorf("searched an entry it must skip: %q", c)
+		}
+	}
+	if g := tool(r, "git"); len(g.Hits) != 2 {
+		t.Errorf("quoted and extended-path entries are searched: %+v", g.Hits)
+	}
+	var f Finding
+	for _, x := range r.Findings {
+		if x.Rule == "relative_path_entry" {
+			f = x
+		}
+	}
+	if f.Severity != SeverityWarn || !strings.Contains(f.Message, "4 empty or relative") {
+		t.Errorf("finding: %+v", f)
+	}
+
+	s = unixSys("linux", "/usr/bin::bin:.", "/usr/bin/git")
+	s.outs["/usr/bin/git|--version"] = "git version 2.43.0\n"
+	if r := collect(s); r.Path.RelativeEntries != 3 || !hasFinding(r, "relative_path_entry") {
+		t.Errorf("unix: %+v %v", r.Path, findingRules(r))
+	}
+}
+
+func TestPathCaps(t *testing.T) {
+	var dirs []string
+	for i := 0; i < 600; i++ {
+		dirs = append(dirs, fmt.Sprintf("/d%d", i))
+	}
+	s := unixSys("linux", strings.Join(dirs, ":"), "/d511/git", "/d512/node")
+	s.outs["/d511/git|--version"] = "git version 2.1.0\n"
+	r := collect(s)
+	if r.Path.Entries != 600 {
+		t.Errorf("entries are counted in full: %d", r.Path.Entries)
+	}
+	if tool(r, "git").Status != "ok" || tool(r, "node").Status != "missing" {
+		t.Errorf("only the first %d entries are searched: git %+v node %+v", maxPathEntries, tool(r, "git"), tool(r, "node"))
+	}
+
+	var files []string
+	var many []string
+	for i := 0; i < 20; i++ {
+		many = append(many, fmt.Sprintf("/m%d", i))
+		files = append(files, fmt.Sprintf("/m%d/git", i))
+	}
+	s = unixSys("linux", strings.Join(many, ":"), files...)
+	s.outs["/m0/git|--version"] = "git version 2.1.0\n"
+	if g := tool(collect(s), "git"); len(g.Hits) != maxHitsPerTool {
+		t.Errorf("hits capped at %d, got %d", maxHitsPerTool, len(g.Hits))
+	}
+}
+
+func TestPathWalkTimeout(t *testing.T) {
+	old := walkTimeout
+	walkTimeout = 50 * time.Millisecond
+	defer func() { walkTimeout = old }()
+
+	s := unixSys("linux", "/slow", "/slow/git")
+	s.blockStat = make(chan struct{})
+	defer close(s.blockStat)
+	start := time.Now()
+	r := collect(s)
+	if time.Since(start) > 3*time.Second {
+		t.Fatal("collect must not wait for a hung file system")
+	}
+	for _, tl := range r.Tools {
+		if tl.Status != "not_checked" || tl.Detail != reasonScan || tl.Hits == nil {
+			t.Errorf("%s: %+v", tl.Name, tl)
+		}
+	}
+	if r.Path.Entries != 1 {
+		t.Errorf("entries are counted without touching the disk: %+v", r.Path)
+	}
+}
+
+func TestMacShimsAndHomebrew(t *testing.T) {
+	s := unixSys("darwin", "/opt/homebrew/bin:/usr/bin", "/opt/homebrew/bin/git", "/usr/bin/git", "/usr/bin/python3")
+	s.noDevTools = true
+	s.outs["/opt/homebrew/bin/git|--version"] = "git version 2.47.0\n"
+	r := collect(s)
+	git := tool(r, "git")
+	if git.Status != "ok" || classes(git) != ClassHomebrew+","+ClassSystemShim {
+		t.Errorf("a Homebrew git runs even without developer tools: %+v", git)
+	}
+	py := tool(r, "python3")
+	if py.Status != "not_checked" || py.Detail != check.ReasonAppleShim || classes(py) != ClassSystemShim {
+		t.Errorf("python3 shim must not run without developer tools: %+v", py)
+	}
+	n := 0
+	for _, f := range r.Findings {
+		if f.Rule == "macos_clt_missing" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("exactly one macos_clt_missing finding, got %d: %v", n, findingRules(r))
+	}
+	if hasFinding(r, "duplicate_tool") {
+		t.Error("Homebrew git beside the system shim is normal")
+	}
+
+	s.noDevTools = false
+	s.outs["/usr/bin/python3|--version"] = "Python 3.9.6\n"
+	r = collect(s)
+	if p := tool(r, "python3"); p.Status != "ok" || p.Version != "3.9.6" {
+		t.Errorf("with developer tools the shim runs: %+v", p)
+	}
+	if hasFinding(r, "macos_clt_missing") {
+		t.Error("no finding when developer tools exist")
+	}
+}
+
+func TestToolOutputThatIsNotAVersionIsBroken(t *testing.T) {
+	s := unixSys("linux", "/bin", "/bin/git", "/bin/node")
+	s.outs["/bin/git|--version"] = "hello 42.1.1 from a hijacked tool\n"
+	s.outs["/bin/node|--version"] = "no digits here\n"
+	r := collect(s)
+	if g := tool(r, "git"); g.Status != "broken" || g.Version != "" || !strings.Contains(g.Detail, "unexpected output") {
+		t.Errorf("marker mismatch must be broken: %+v", g)
+	}
+	if n := tool(r, "node"); n.Status != "broken" {
+		t.Errorf("no version must be broken: %+v", n)
+	}
+}
+
+func TestVersionParsing(t *testing.T) {
+	for _, c := range []struct{ marker, out, want string }{
+		{"git version", "git version 2.46.0.windows.1\n", "2.46.0.windows.1"},
+		{"git version", "git version 2.39.5 (Apple Git-154)\n", "2.39.5"},
+		{"gh version", "gh version 2.106.0 (2026-11-20)\nhttps://github.com/cli/cli/releases/tag/v2.106.0\n", "2.106.0"},
+		{"", "v26.13.1\n", "26.13.1"},
+		{"", "11.19.1\n", "11.19.1"},
+		{"python", "Python 3.10.11\n", "3.10.11"},
+		{"python", "\nPython 2.7.18\n", "2.7.18"},
+		{"go version", "go version go1.27.4 windows/amd64\n", "1.27.4"},
+		{"docker version", "Docker version 29.0.0, build abc1234\n", "29.0.0"},
+		{"bash", "GNU bash, version 5.2.15(1)-release (x86_64-pc-linux-gnu)\n", "5.2.15"},
+		{"bash", "Copyright 3.2.1\nGNU bash, version 3.2.57(1)-release\n", "3.2.57"},
+	} {
+		got, err := versionParser(c.marker)(c.out)
+		if err != nil || got != c.want {
+			t.Errorf("%q: got %q, %v want %q", c.out, got, err, c.want)
+		}
+	}
+	for _, c := range []struct{ marker, out string }{
+		{"git version", "something else 1.2.3"}, {"", "no number"}, {"go version", ""},
+	} {
+		if _, err := versionParser(c.marker)(c.out); err == nil {
+			t.Errorf("%q should not parse", c.out)
+		}
+	}
+}
+
+func TestClassify(t *testing.T) {
+	for _, c := range []struct{ goos, tool, path, want string }{
+		{"windows", "bash", `C:\WINDOWS\system32\bash.exe`, ClassWSLLauncher},
+		{"windows", "bash", `C:\Windows\Sysnative\bash.exe`, ClassWSLLauncher},
+		{"windows", "bash", `C:\Program Files\Git\bin\bash.exe`, ClassGitBash},
+		{"windows", "bash", `C:\Program Files\Git\usr\bin\bash.exe`, ClassGitBash},
+		{"windows", "bash", `D:\scoop\apps\git\current\bin\bash.exe`, ClassGitBash},
+		{"windows", "bash", `C:\msys64\usr\bin\bash.exe`, ClassOther},
+		{"windows", "git", `C:\Windows\System32\bash.exe`, ClassSystem}, // the wsl rule is for bash only
+		{"windows", "python3", `C:\Users\x\AppData\Local\Microsoft\WindowsApps\python3.exe`, ClassStoreAlias},
+		{"windows", "python", `c:/users/x/appdata/local/microsoft/windowsapps/python.exe`, ClassStoreAlias},
+		{"windows", "python", `C:\Python310\python.exe`, ClassOther},
+		{"windows", "curl", `C:\Windows\System32\curl.exe`, ClassSystem},
+		{"darwin", "git", "/usr/bin/git", ClassSystemShim},
+		{"darwin", "python3", "/usr/bin/python3", ClassSystemShim},
+		{"darwin", "bash", "/bin/bash", ClassSystem},
+		{"darwin", "curl", "/usr/bin/curl", ClassSystem},
+		{"darwin", "git", "/opt/homebrew/bin/git", ClassHomebrew},
+		{"darwin", "git", "/usr/local/bin/git", ClassOther},
+		{"linux", "git", "/usr/bin/git", ClassSystem},
+		{"linux", "git", "/bin/git", ClassSystem},
+		{"linux", "git", "/usr/local/bin/git", ClassOther},
+		{"linux", "git", "/home/linuxbrew/.linuxbrew/bin/git", ClassHomebrew},
+		{"linux", "git", "/usr/bin/git/../x", ClassSystem},
+	} {
+		if got := classify(c.goos, c.tool, c.path); got != c.want {
+			t.Errorf("classify(%s, %s, %s) = %s, want %s", c.goos, c.tool, c.path, got, c.want)
+		}
+	}
+}
+
+func TestPathHelpers(t *testing.T) {
+	if !isAbs("windows", `C:\x`) || !isAbs("windows", `c:/x`) || !isAbs("windows", `\\srv\s`) || !isAbs("windows", `\\?\C:\x`) ||
+		isAbs("windows", `C:`) || isAbs("windows", `bin`) || isAbs("windows", `.`) || isAbs("windows", `\x`) {
+		t.Error("isAbs windows")
+	}
+	if !isAbs("linux", "/usr") || isAbs("linux", "usr") || isAbs("linux", ".") {
+		t.Error("isAbs unix")
+	}
+	if !isUNC(`\\srv\share`) || isUNC(`\\?\C:\x`) || isUNC(`\\.\pipe`) || isUNC(`C:\x`) {
+		t.Error("isUNC")
+	}
+	if joinPath("windows", `C:\a\`, "x.exe") != `C:\a\x.exe` || joinPath("linux", "/a/", "x") != "/a/x" {
+		t.Error("joinPath")
+	}
+}
+
+func TestPathsAreRedactedCleanedAndASCIIInText(t *testing.T) {
+	s := unixSys("linux", "/home/me/bin:/usr/bin", "/home/me/bin/git", "/home/me/bin/gh")
+	s.home = "/home/me"
+	s.outs["/home/me/bin/git|--version"] = "git version 2.1.0\n"
+	s.outs["/home/me/bin/gh|--version"] = "gh version 2.2.0\n"
+	r := collect(s)
+	if p := tool(r, "git").Hits[0].Path; p != "~/bin/git" {
+		t.Errorf("home must become ~: %q", p)
+	}
+
+	win := fakeSystem{goos: "windows", goarch: "amd64", home: `C:\Users\me`, outs: map[string]string{},
+		env: map[string]string{"PATH": `C:\Users\Zoe\u00e9\bin`}}.withFiles("C:\\Users\\Zo\u00e9\\bin\\git.exe")
+	win.env["PATH"] = "C:\\Users\\Zo\u00e9\\bin"
+	r = collect(win)
+	var buf bytes.Buffer
+	if err := RenderText(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < buf.Len(); i++ {
+		if c := buf.Bytes()[i]; c > 126 || (c < 32 && c != '\n') {
+			t.Fatalf("non-ASCII byte in text output:\n%s", buf.String())
+		}
+	}
+	if !strings.Contains(buf.String(), "C:\\Users\\Zo?\\bin\\git.exe") {
+		t.Errorf("non-ASCII must become ?:\n%s", buf.String())
+	}
+	buf.Reset()
+	if err := RenderJSON(&buf, r); err != nil {
+		t.Fatal(err)
+	}
+	var back Report
+	if err := json.Unmarshal(buf.Bytes(), &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.Tools[1].Hits[0].Path != "C:\\Users\\Zo\u00e9\\bin\\git.exe" {
+		t.Errorf("JSON keeps the real characters: %q", back.Tools[1].Hits[0].Path)
+	}
+
+	if got := displayPath(fakeSystem{home: "/home/me"}, "/home/mex/bin"); got != "/home/mex/bin" {
+		t.Errorf("a longer name that starts with the home path is not home: %q", got)
+	}
+	if got := displayPath(fakeSystem{home: `C:\Users\Me`}, `c:\users\me\x`); got != `~\x` {
+		t.Errorf("case-insensitive home: %q", got)
+	}
+	if got := displayPath(fakeSystem{}, "a\x1b[31mb\nc"); strings.ContainsAny(got, "\x1b\n") {
+		t.Errorf("control characters: %q", got)
+	}
+	if got := displayText(fakeSystem{home: "/home/me"}, "open /home/me/x: no such file; /HOME/ME/y"); got != "open ~/x: no such file; ~/y" {
+		t.Errorf("displayText: %q", got)
+	}
+}
+
+func TestEveryToolListedAndOrderStable(t *testing.T) {
+	r := collect(fakeSystem{goos: "linux", goarch: "amd64"})
+	var names []string
+	for _, tl := range r.Tools {
+		names = append(names, tl.Name)
+		if tl.Status != "missing" || tl.Hits == nil {
+			t.Errorf("%s: %+v", tl.Name, tl)
+		}
+	}
+	if got := strings.Join(names, ","); got != "bash,git,gh,node,npm,python,python3,go,docker" {
+		t.Errorf("tools: %s", got)
+	}
+	if r.Path.Entries != 0 {
+		t.Errorf("path: %+v", r.Path)
+	}
+	for _, name := range names {
+		if name == "py" {
+			t.Error("py can install Python; it must never be probed")
+		}
+	}
+}
+
+func TestHostFindsGo(t *testing.T) {
+	// The real PATH walk and the real runner, on every CI OS: `go test` runs
+	// with go on PATH.
+	r := Collect(context.Background(), Host{}, "t", check.Options{})
+	g := tool(r, "go")
+	if g.Status != "ok" || !strings.HasPrefix(g.Version, "1.") || len(g.Hits) == 0 || g.Hits[0].Order != 1 || g.Hits[0].Class == "" {
+		t.Fatalf("go: %+v", g)
+	}
+	if r.Path.Entries == 0 {
+		t.Error("PATH entries")
+	}
+}

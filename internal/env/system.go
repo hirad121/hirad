@@ -8,7 +8,18 @@ type System interface {
 	Getenv(key string) string
 	ReadFile(path string) ([]byte, error) // small files only; the host caps the size
 	Exists(path string) bool
+	Stat(path string) FileState // existence and runnability, without running anything
+	SameFile(a, b string) bool  // both paths name the same file (symlink, repeated PATH entry)
+	HomeDir() string            // replaced by "~" in every reported path
+	DevToolsInstalled() bool    // macOS developer tools confirmed (true on other systems)
 	Native() Native
+}
+
+// FileState describes a path on disk.
+type FileState struct {
+	Exists     bool
+	Dir        bool
+	Executable bool // a regular file with an execute bit (Unix) or any file (Windows)
 }
 
 // Native holds facts only the operating system API can give. Empty or nil

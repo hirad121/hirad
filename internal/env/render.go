@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // RenderJSON writes the report as one JSON document and nothing else.
@@ -23,6 +24,61 @@ func yesNo(b *bool) string {
 		return "yes"
 	}
 	return "no"
+}
+
+// ascii replaces everything outside printable ASCII with "?": the Windows
+// console may use a legacy code page. (JSON keeps real characters.)
+func ascii(s string) string {
+	var b strings.Builder
+	for _, c := range s {
+		if c < 32 || c > 126 {
+			c = '?'
+		}
+		b.WriteRune(c)
+	}
+	return b.String()
+}
+
+func statusWord(t Tool) string {
+	switch t.Status {
+	case "ok":
+		return t.Version
+	case "missing":
+		return "missing"
+	case "timed_out":
+		return "timed out"
+	case "not_checked":
+		return "not run"
+	}
+	return t.Status
+}
+
+func renderTools(bw *bufio.Writer, r Report) {
+	fmt.Fprintln(bw)
+	pathLine := fmt.Sprintf("%d entries", r.Path.Entries)
+	if r.Path.RelativeEntries > 0 || r.Path.NetworkEntries > 0 {
+		pathLine += fmt.Sprintf(" (%d relative, %d network, not searched)", r.Path.RelativeEntries, r.Path.NetworkEntries)
+	}
+	fmt.Fprintf(bw, "  %-10s %s\n", "PATH", pathLine)
+	fmt.Fprintln(bw)
+	fmt.Fprintln(bw, "Tools (the first match on PATH runs)")
+	for _, t := range r.Tools {
+		fmt.Fprintf(bw, "  %-9s %-10s", t.Name, ascii(statusWord(t)))
+		if len(t.Hits) > 0 {
+			fmt.Fprintf(bw, " %s [%s]", ascii(t.Hits[0].Path), t.Hits[0].Class)
+		}
+		fmt.Fprintln(bw)
+		if t.Status != "ok" && t.Status != "missing" && t.Detail != "" {
+			fmt.Fprintf(bw, "  %-9s %-10s %s\n", "", "", ascii(t.Detail))
+		}
+		for i, h := range t.Hits[min(1, len(t.Hits)):] {
+			if i == 3 {
+				fmt.Fprintf(bw, "  %-9s %-10s ... and %d more\n", "", "", len(t.Hits)-4)
+				break
+			}
+			fmt.Fprintf(bw, "  %-9s %-10s also: %s [%s]\n", "", "", ascii(h.Path), h.Class)
+		}
+	}
 }
 
 func orUnknown(s string) string {
@@ -61,6 +117,7 @@ func RenderText(w io.Writer, r Report) error {
 	if r.OS.Container != nil {
 		line("Container", "%s", yesNo(r.OS.Container))
 	}
+	renderTools(bw, r)
 	fmt.Fprintln(bw)
 	if len(r.Findings) == 0 {
 		fmt.Fprintln(bw, "Findings: none")

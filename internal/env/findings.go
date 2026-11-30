@@ -33,6 +33,7 @@ func findings(r Report) []Finding {
 		add("powershell_5_1", SeverityInfo, "Windows PowerShell 5.1: '>' writes UTF-16 and quoting differs from newer shells",
 			"Use Out-File -Encoding utf8 for files, double-check quotes in arguments, or use PowerShell 7 (pwsh).")
 	}
+	out = append(out, toolFindings(r)...)
 	if r.Console.UTF8 != nil && !*r.Console.UTF8 {
 		hint := "Set LANG or LC_ALL to a UTF-8 locale (for example C.UTF-8) if non-ASCII text looks garbled; hirad's own text output stays ASCII."
 		if r.OS.Name == "windows" {

@@ -121,13 +121,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) i
 	case "doctor":
 		return runDoctor(ctx, args[1:], stdout, stderr, d)
 	case "env":
-		return runEnv(args[1:], stdout, stderr, d)
+		return runEnv(ctx, args[1:], stdout, stderr, d)
 	default:
 		return usageError(stderr, fmt.Sprintf("unknown command %q", args[0]))
 	}
 }
 
-func runEnv(args []string, stdout, stderr io.Writer, d deps) int {
+func runEnv(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
 	asJSON := false
 	for _, a := range args {
 		switch {
@@ -149,7 +149,7 @@ func runEnv(args []string, stdout, stderr io.Writer, d deps) int {
 	if d.sys != nil {
 		sys = d.sys
 	}
-	report := env.Collect(sys, version.Version)
+	report := env.Collect(ctx, sys, version.Version, d.opts)
 	var err error
 	if asJSON {
 		err = env.RenderJSON(stdout, report)

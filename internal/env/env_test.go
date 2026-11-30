@@ -2,10 +2,15 @@ package env
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/hirad121/hirad/internal/check"
 )
 
 type fakeSystem struct {
@@ -14,13 +19,88 @@ type fakeSystem struct {
 	files        map[string]string
 	exists       map[string]bool
 	native       Native
+
+	stat       map[string]FileState // keys lower-cased on Windows
+	ids        map[string]string    // path -> file identity; default is the path itself
+	outs       map[string]string    // "<path>|<args>" -> stdout of a version probe
+	home       string
+	noDevTools bool
+	statCalls  *[]string
+	blockStat  chan struct{} // when set, Stat blocks until it is closed
 }
 
-func (f fakeSystem) GOOS() string           { return f.goos }
-func (f fakeSystem) GOARCH() string         { return f.goarch }
-func (f fakeSystem) Getenv(k string) string { return f.env[k] }
-func (f fakeSystem) Exists(p string) bool   { return f.exists[p] }
-func (f fakeSystem) Native() Native         { return f.native }
+func (f fakeSystem) GOOS() string            { return f.goos }
+func (f fakeSystem) GOARCH() string          { return f.goarch }
+func (f fakeSystem) Getenv(k string) string  { return f.env[k] }
+func (f fakeSystem) Exists(p string) bool    { return f.exists[p] }
+func (f fakeSystem) Native() Native          { return f.native }
+func (f fakeSystem) HomeDir() string         { return f.home }
+func (f fakeSystem) DevToolsInstalled() bool { return !f.noDevTools }
+
+func (f fakeSystem) key(p string) string {
+	if f.goos == "windows" {
+		return strings.ToLower(p)
+	}
+	return p
+}
+
+func (f fakeSystem) Stat(p string) FileState {
+	if f.blockStat != nil {
+		<-f.blockStat
+	}
+	if f.statCalls != nil {
+		*f.statCalls = append(*f.statCalls, p)
+	}
+	return f.stat[f.key(p)]
+}
+
+func (f fakeSystem) SameFile(a, b string) bool {
+	id := func(p string) string {
+		if v, ok := f.ids[f.key(p)]; ok {
+			return v
+		}
+		return f.key(p)
+	}
+	return id(a) == id(b)
+}
+
+// withFiles marks paths as runnable files.
+func (f fakeSystem) withFiles(paths ...string) fakeSystem {
+	st := map[string]FileState{}
+	for k, v := range f.stat {
+		st[k] = v
+	}
+	for _, p := range paths {
+		st[f.key(p)] = FileState{Exists: true, Executable: true}
+	}
+	f.stat = st
+	return f
+}
+
+// fakeExec answers version probes from fakeSystem.outs; anything unscripted is
+// an error, which proves a program was (not) started.
+type fakeExec struct{ s fakeSystem }
+
+func (e fakeExec) LookPath(file string) (string, error) {
+	if st := e.s.stat[e.s.key(file)]; st.Exists {
+		return file, nil
+	}
+	return "", exec.ErrNotFound
+}
+
+func (e fakeExec) Run(_ context.Context, path string, args, _ []string, _ string) (check.Output, error) {
+	key := path + "|" + strings.Join(args, " ")
+	if out, ok := e.s.outs[key]; ok {
+		return check.Output{Stdout: out}, nil
+	}
+	return check.Output{}, fmt.Errorf("unscripted command %q", key)
+}
+
+func collectV(s fakeSystem, version string) Report {
+	return Collect(context.Background(), s, version, check.Options{Executor: fakeExec{s}})
+}
+
+func collect(s fakeSystem) Report { return collectV(s, "v") }
 func (f fakeSystem) ReadFile(p string) ([]byte, error) {
 	if s, ok := f.files[p]; ok {
 		return []byte(s), nil
@@ -68,7 +148,7 @@ func win(machine string, goarch string) fakeSystem {
 }
 
 func TestWindowsNative(t *testing.T) {
-	r := Collect(win("amd64", "amd64"), "v")
+	r := collect(win("amd64", "amd64"))
 	if r.OS.Name != "windows" || r.OS.Distro != "Windows 11" || r.OS.Version != "10.0.26200" {
 		t.Errorf("os: %+v", r.OS)
 	}
@@ -98,7 +178,7 @@ func TestWindowsNative(t *testing.T) {
 }
 
 func TestWindowsX64EmulatedOnArm(t *testing.T) {
-	r := Collect(win("arm64", "amd64"), "v")
+	r := collect(win("arm64", "amd64"))
 	if r.OS.Translated == nil || !*r.OS.Translated || r.OS.ArchMachine != "arm64" {
 		t.Fatalf("os: %+v", r.OS)
 	}
@@ -109,7 +189,7 @@ func TestWindowsX64EmulatedOnArm(t *testing.T) {
 
 func TestJSONKeepsHTMLCharactersReadable(t *testing.T) {
 	var buf bytes.Buffer
-	if err := RenderJSON(&buf, Collect(win("amd64", "amd64"), "v")); err != nil {
+	if err := RenderJSON(&buf, collect(win("amd64", "amd64"))); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -127,18 +207,18 @@ func TestConsoleHintIsPlatformSpecific(t *testing.T) {
 		}
 		return ""
 	}
-	if h := hint(Collect(win("amd64", "amd64"), "v")); !strings.Contains(h, "chcp 65001") {
+	if h := hint(collect(win("amd64", "amd64"))); !strings.Contains(h, "chcp 65001") {
 		t.Errorf("windows hint: %q", h)
 	}
 	s := linux()
 	s.env = map[string]string{"LANG": "C"}
-	if h := hint(Collect(s, "v")); !strings.Contains(h, "LC_ALL") || strings.Contains(h, "chcp") {
+	if h := hint(collect(s)); !strings.Contains(h, "LC_ALL") || strings.Contains(h, "chcp") {
 		t.Errorf("unix hint: %q", h)
 	}
 }
 
 func TestWindowsNativeArm64(t *testing.T) {
-	r := Collect(win("arm64", "arm64"), "v")
+	r := collect(win("arm64", "arm64"))
 	if hasRule(r, "emulated_binary") {
 		t.Errorf("native arm64 must not be flagged: %v", findingRules(r))
 	}
@@ -147,7 +227,7 @@ func TestWindowsNativeArm64(t *testing.T) {
 func TestWindowsPwshUTF8Elevated(t *testing.T) {
 	s := win("amd64", "amd64")
 	s.native.ParentProcess, s.native.CodePage, s.native.Elevated = "pwsh.exe", 65001, b(true)
-	r := Collect(s, "v")
+	r := collect(s)
 	if r.Shell.Kind != "pwsh" || hasRule(r, "powershell_5_1") || hasRule(r, "console_not_utf8") {
 		t.Errorf("shell %+v findings %v", r.Shell, findingRules(r))
 	}
@@ -160,13 +240,13 @@ func TestWindowsIgnoresShellVariable(t *testing.T) {
 	// Git Bash sets SHELL on Windows; it is not a login shell there.
 	s := win("amd64", "amd64")
 	s.env["SHELL"] = "/usr/bin/bash"
-	if got := Collect(s, "v").Shell.LoginShell; got != "" {
+	if got := collect(s).Shell.LoginShell; got != "" {
 		t.Errorf("login_shell on Windows: %q", got)
 	}
 }
 
 func TestWindowsUnknownEverything(t *testing.T) {
-	r := Collect(fakeSystem{goos: "windows", goarch: "amd64"}, "v")
+	r := collect(fakeSystem{goos: "windows", goarch: "amd64"})
 	if r.OS.Version != "" || r.OS.ArchMachine != "" || r.OS.Translated != nil || r.Shell.Kind != "" || r.Console.Encoding != "" || r.Console.UTF8 != nil || r.Privileges.Elevated != nil {
 		t.Errorf("unknown must stay empty: %+v", r)
 	}
@@ -187,7 +267,7 @@ func linux() fakeSystem {
 }
 
 func TestLinuxPlain(t *testing.T) {
-	r := Collect(linux(), "v")
+	r := collect(linux())
 	if r.OS.Distro != "Ubuntu 24.04.5 LTS" || r.OS.Version != "6.18.44" {
 		t.Errorf("os: %+v", r.OS)
 	}
@@ -208,23 +288,23 @@ func TestLinuxPlain(t *testing.T) {
 func TestLinuxWSLByEnvAndByProcVersion(t *testing.T) {
 	s := linux()
 	s.env["WSL_DISTRO_NAME"] = "Ubuntu"
-	if r := Collect(s, "v"); r.OS.WSL == nil || !*r.OS.WSL || !hasRule(r, "inside_wsl") {
+	if r := collect(s); r.OS.WSL == nil || !*r.OS.WSL || !hasRule(r, "inside_wsl") {
 		t.Errorf("env: %+v %v", r.OS, findingRules(r))
 	}
 	s = linux()
 	s.files["/proc/version"] = "Linux version 5.15.0-microsoft-standard-WSL2"
-	if r := Collect(s, "v"); r.OS.WSL == nil || !*r.OS.WSL {
+	if r := collect(s); r.OS.WSL == nil || !*r.OS.WSL {
 		t.Errorf("proc/version: %+v", r.OS)
 	}
 	// WSLENV alone exists on Windows hosts with WSL installed and proves nothing.
 	s = linux()
 	s.env["WSLENV"] = "PATH/l"
-	if r := Collect(s, "v"); *r.OS.WSL {
+	if r := collect(s); *r.OS.WSL {
 		t.Error("WSLENV alone must not mean WSL")
 	}
 	s = linux()
 	s.files["/proc/version"] = "Linux version 6.8.0-generic (buildd) (gcc)"
-	if r := Collect(s, "v"); *r.OS.WSL {
+	if r := collect(s); *r.OS.WSL {
 		t.Error("plain Linux /proc/version must not mean WSL")
 	}
 }
@@ -238,7 +318,7 @@ func TestLinuxContainerSignals(t *testing.T) {
 	} {
 		s := linux()
 		mod(&s)
-		if r := Collect(s, "v"); r.OS.Container == nil || !*r.OS.Container {
+		if r := collect(s); r.OS.Container == nil || !*r.OS.Container {
 			t.Errorf("%s: not detected", name)
 		}
 	}
@@ -247,12 +327,12 @@ func TestLinuxContainerSignals(t *testing.T) {
 func TestLinuxRootSeverity(t *testing.T) {
 	s := linux()
 	s.native.Elevated = b(true)
-	r := Collect(s, "v")
+	r := collect(s)
 	if sev(r, "shell_elevated") != SeverityReview || !strings.Contains(r.Findings[0].Message, "root") {
 		t.Errorf("root on a host: %+v", r.Findings)
 	}
 	s.exists = map[string]bool{"/.dockerenv": true}
-	if sev(Collect(s, "v"), "shell_elevated") != SeverityInfo {
+	if sev(collect(s), "shell_elevated") != SeverityInfo {
 		t.Error("root in a container is normal: info")
 	}
 }
@@ -271,13 +351,13 @@ func TestLinuxLocaleVariants(t *testing.T) {
 	for _, c := range cases {
 		s := linux()
 		s.env = c.env
-		if got := Collect(s, "v").Console.Encoding; got != c.want {
+		if got := collect(s).Console.Encoding; got != c.want {
 			t.Errorf("%v: got %q want %q", c.env, got, c.want)
 		}
 	}
 	s := linux()
 	s.env = map[string]string{"LANG": "C"}
-	if !hasRule(Collect(s, "v"), "console_not_utf8") {
+	if !hasRule(collect(s), "console_not_utf8") {
 		t.Error("non-UTF-8 locale should be reported")
 	}
 }
@@ -288,7 +368,7 @@ func TestDarwinNativeAndRosetta(t *testing.T) {
 		env:    map[string]string{"SHELL": "/bin/zsh", "TERM_PROGRAM": "Apple_Terminal", "LANG": "en_US.UTF-8"},
 		native: Native{OSVersion: "15.1", Distro: "macOS", Machine: "arm64", ParentProcess: "zsh", Elevated: b(false)},
 	}
-	r := Collect(native, "v")
+	r := collect(native)
 	if r.OS.Distro != "macOS" || r.OS.Translated == nil || *r.OS.Translated || r.Shell.Terminal != "apple-terminal" || r.Shell.LoginShell != "zsh" {
 		t.Errorf("native: %+v %+v", r.OS, r.Shell)
 	}
@@ -302,7 +382,7 @@ func TestDarwinNativeAndRosetta(t *testing.T) {
 	rosetta := native
 	rosetta.goarch = "amd64"
 	rosetta.native.Machine = darwinMachine("amd64", true)
-	r = Collect(rosetta, "v")
+	r = collect(rosetta)
 	if r.OS.Translated == nil || !*r.OS.Translated || !hasRule(r, "emulated_binary") {
 		t.Errorf("rosetta: %+v %v", r.OS, findingRules(r))
 	}
@@ -330,7 +410,7 @@ func TestLoginShellDashPrefix(t *testing.T) {
 	// macOS ps shows a login shell as "-zsh".
 	s := goldenSystem()
 	s.native.ParentProcess = "-zsh"
-	r := Collect(s, "v")
+	r := collect(s)
 	if r.Shell.Kind != "zsh" || r.Shell.ParentProcess != "zsh" {
 		t.Errorf("shell: %+v", r.Shell)
 	}
@@ -379,7 +459,7 @@ func TestHostileValuesAreCleaned(t *testing.T) {
 	s.native.OSVersion = "6.1\x1b[31m.0"
 	s.native.ParentProcess = "\u0434\u0430"
 	s.files["/etc/os-release"] = "PRETTY_NAME=\"Evil\x1b[2J" + strings.Repeat("A", 500) + "\"\n"
-	r := Collect(s, "v")
+	r := collect(s)
 	if strings.ContainsRune(r.OS.Version, 0x1b) || strings.ContainsRune(r.OS.Distro, 0x1b) {
 		t.Errorf("control characters survived: %q %q", r.OS.Version, r.OS.Distro)
 	}
@@ -474,21 +554,126 @@ const goldenJSON = `{
   "privileges": {
     "elevated": false
   },
+  "path": {
+    "entries": 2,
+    "relative_entries": 0,
+    "network_entries": 0,
+    "git_bash": ""
+  },
+  "tools": [
+    {
+      "name": "bash",
+      "status": "missing",
+      "version": "",
+      "detail": "",
+      "duplicate": false,
+      "hits": []
+    },
+    {
+      "name": "git",
+      "status": "ok",
+      "version": "2.47.0",
+      "detail": "",
+      "duplicate": true,
+      "hits": [
+        {
+          "order": 1,
+          "class": "homebrew",
+          "path": "/opt/homebrew/bin/git"
+        },
+        {
+          "order": 2,
+          "class": "system_shim",
+          "path": "/usr/bin/git"
+        }
+      ]
+    },
+    {
+      "name": "gh",
+      "status": "missing",
+      "version": "",
+      "detail": "",
+      "duplicate": false,
+      "hits": []
+    },
+    {
+      "name": "node",
+      "status": "missing",
+      "version": "",
+      "detail": "",
+      "duplicate": false,
+      "hits": []
+    },
+    {
+      "name": "npm",
+      "status": "missing",
+      "version": "",
+      "detail": "",
+      "duplicate": false,
+      "hits": []
+    },
+    {
+      "name": "python",
+      "status": "missing",
+      "version": "",
+      "detail": "",
+      "duplicate": false,
+      "hits": []
+    },
+    {
+      "name": "python3",
+      "status": "ok",
+      "version": "3.9.6",
+      "detail": "",
+      "duplicate": false,
+      "hits": [
+        {
+          "order": 1,
+          "class": "system_shim",
+          "path": "/usr/bin/python3"
+        }
+      ]
+    },
+    {
+      "name": "go",
+      "status": "missing",
+      "version": "",
+      "detail": "",
+      "duplicate": false,
+      "hits": []
+    },
+    {
+      "name": "docker",
+      "status": "missing",
+      "version": "",
+      "detail": "",
+      "duplicate": false,
+      "hits": []
+    }
+  ],
   "findings": []
 }
 `
 
 func goldenSystem() fakeSystem {
-	return fakeSystem{
+	s := fakeSystem{
 		goos: "darwin", goarch: "arm64",
-		env:    map[string]string{"SHELL": "/bin/zsh", "TERM_PROGRAM": "Apple_Terminal", "LANG": "en_US.UTF-8"},
+		env: map[string]string{
+			"SHELL": "/bin/zsh", "TERM_PROGRAM": "Apple_Terminal", "LANG": "en_US.UTF-8",
+			"PATH": "/opt/homebrew/bin:/usr/bin",
+		},
 		native: Native{OSVersion: "15.1", Distro: "macOS", Machine: "arm64", ParentProcess: "zsh", Elevated: b(false)},
+		outs: map[string]string{
+			"/opt/homebrew/bin/git|--version": "git version 2.47.0\n",
+			"/usr/bin/python3|--version":      "Python 3.9.6\n",
+		},
 	}
+	return s.withFiles("/opt/homebrew/bin/git", "/usr/bin/git", "/usr/bin/python3")
 }
 
 func TestRenderJSONGolden(t *testing.T) {
 	var buf bytes.Buffer
-	if err := RenderJSON(&buf, Collect(goldenSystem(), "1.2.3")); err != nil {
+	if err := RenderJSON(&buf, collectV(goldenSystem(), "1.2.3")); err != nil {
 		t.Fatal(err)
 	}
 	if got := buf.String(); got != goldenJSON {
@@ -498,7 +683,7 @@ func TestRenderJSONGolden(t *testing.T) {
 
 func TestRenderJSONRealHostIsValidAndHasNoNullFindings(t *testing.T) {
 	var buf bytes.Buffer
-	if err := RenderJSON(&buf, Collect(Host{}, "dev")); err != nil {
+	if err := RenderJSON(&buf, Collect(context.Background(), Host{}, "dev", check.Options{})); err != nil {
 		t.Fatal(err)
 	}
 	var v struct {
@@ -516,7 +701,7 @@ func TestRenderJSONRealHostIsValidAndHasNoNullFindings(t *testing.T) {
 func TestRenderTextIsASCII(t *testing.T) {
 	for _, s := range []fakeSystem{win("arm64", "amd64"), linux(), goldenSystem(), {goos: "windows", goarch: "amd64"}} {
 		var buf bytes.Buffer
-		if err := RenderText(&buf, Collect(s, "v")); err != nil {
+		if err := RenderText(&buf, collect(s)); err != nil {
 			t.Fatal(err)
 		}
 		out := buf.String()
@@ -533,7 +718,7 @@ func TestRenderTextIsASCII(t *testing.T) {
 
 func TestRenderTextContent(t *testing.T) {
 	var buf bytes.Buffer
-	if err := RenderText(&buf, Collect(win("arm64", "amd64"), "v")); err != nil {
+	if err := RenderText(&buf, collect(win("arm64", "amd64"))); err != nil {
 		t.Fatal(err)
 	}
 	out := buf.String()
@@ -547,7 +732,7 @@ func TestRenderTextContent(t *testing.T) {
 	}
 
 	buf.Reset()
-	if err := RenderText(&buf, Collect(fakeSystem{goos: "windows", goarch: "amd64"}, "v")); err != nil {
+	if err := RenderText(&buf, collect(fakeSystem{goos: "windows", goarch: "amd64"})); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(buf.String(), "unknown") || !strings.Contains(buf.String(), "Findings: none") {

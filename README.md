@@ -28,7 +28,7 @@ hirad env               # short text report
 hirad env --json        # machine-readable output (draft schema, not stable yet)
 ```
 
-Read-only facts about the machine and shell for people and AI agents. Unreleased and still changing. Today it reports the operating system and version, the build and machine architecture (and whether hirad runs emulated, for example under Rosetta or Windows on ARM), the parent shell, terminal, console encoding, whether it runs as administrator/root, inside WSL or in a container, plus findings with fix hints. More probes (tools on PATH, git, gh) are planned.
+Read-only facts about the machine and shell for people and AI agents. Unreleased and still changing. Today it reports the operating system and version, the build and machine architecture (and whether hirad runs emulated, for example under Rosetta or Windows on ARM), the parent shell, terminal, console encoding, whether it runs as administrator/root, inside WSL or in a container, the tools on PATH (bash, git, gh, node, npm, python, python3, go, docker: every copy, where it comes from, and the version of the first one), plus findings with fix hints (WSL bash instead of Git Bash, duplicate installs, Microsoft Store aliases, relative PATH entries, missing macOS developer tools). It never runs a Store alias, the WSL launcher, a batch file or a macOS developer-tool shim without developer tools. More probes (git identity, gh login) are planned.
 
 ## Install
 
