@@ -10,6 +10,7 @@ import (
 // RenderJSON writes the report as one JSON document and nothing else.
 func RenderJSON(w io.Writer, r Report) error {
 	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false) // keep > < & readable in messages
 	enc.SetIndent("", "  ")
 	return enc.Encode(r)
 }

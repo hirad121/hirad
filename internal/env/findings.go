@@ -34,8 +34,11 @@ func findings(r Report) []Finding {
 			"Use Out-File -Encoding utf8 for files, double-check quotes in arguments, or use PowerShell 7 (pwsh).")
 	}
 	if r.Console.UTF8 != nil && !*r.Console.UTF8 {
-		add("console_not_utf8", SeverityInfo, "Console encoding is "+r.Console.Encoding+", not UTF-8",
-			"Non-ASCII text may be garbled; hirad's own text output stays ASCII.")
+		hint := "Set LANG or LC_ALL to a UTF-8 locale (for example C.UTF-8) if non-ASCII text looks garbled; hirad's own text output stays ASCII."
+		if r.OS.Name == "windows" {
+			hint = "Run 'chcp 65001' in this console if non-ASCII text looks garbled; hirad's own text output stays ASCII."
+		}
+		add("console_not_utf8", SeverityInfo, "Console encoding is "+r.Console.Encoding+", not UTF-8", hint)
 	}
 	return out
 }

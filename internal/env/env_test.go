@@ -107,6 +107,36 @@ func TestWindowsX64EmulatedOnArm(t *testing.T) {
 	}
 }
 
+func TestJSONKeepsHTMLCharactersReadable(t *testing.T) {
+	var buf bytes.Buffer
+	if err := RenderJSON(&buf, Collect(win("amd64", "amd64"), "v")); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "'>' writes UTF-16") || strings.Contains(out, `\u003e`) {
+		t.Errorf("HTML escaping is on:\n%s", out)
+	}
+}
+
+func TestConsoleHintIsPlatformSpecific(t *testing.T) {
+	hint := func(r Report) string {
+		for _, f := range r.Findings {
+			if f.Rule == "console_not_utf8" {
+				return f.Hint
+			}
+		}
+		return ""
+	}
+	if h := hint(Collect(win("amd64", "amd64"), "v")); !strings.Contains(h, "chcp 65001") {
+		t.Errorf("windows hint: %q", h)
+	}
+	s := linux()
+	s.env = map[string]string{"LANG": "C"}
+	if h := hint(Collect(s, "v")); !strings.Contains(h, "LC_ALL") || strings.Contains(h, "chcp") {
+		t.Errorf("unix hint: %q", h)
+	}
+}
+
 func TestWindowsNativeArm64(t *testing.T) {
 	r := Collect(win("arm64", "arm64"), "v")
 	if hasRule(r, "emulated_binary") {

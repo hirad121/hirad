@@ -71,6 +71,7 @@ func RenderJSON(w io.Writer, results []check.Result, toolVersion string) error {
 		rep.Checks = append(rep.Checks, c)
 	}
 	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false) // keep > < & readable in messages
 	enc.SetIndent("", "  ")
 	return enc.Encode(rep)
 }
