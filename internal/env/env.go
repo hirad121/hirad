@@ -27,9 +27,10 @@ type Report struct {
 	SchemaVersion int        `json:"schema_version"`
 	Command       string     `json:"command"`
 	ToolVersion   string     `json:"tool_version"`
-	Redacted      bool       `json:"redacted"`
-	Online        bool       `json:"online"` // network probes (gh auth status) were allowed
-	OK            bool       `json:"ok"`
+	Redacted      bool       `json:"redacted"` // paths, names and tool output text are hidden
+	Online        bool       `json:"online"`   // network probes (gh auth status) were allowed
+	FailOn        string     `json:"fail_on"`  // severity that makes ok false; "" when not asked
+	OK            bool       `json:"ok"`       // no finding at or above fail_on (always true without it)
 	OS            OS         `json:"os"`
 	Shell         Shell      `json:"shell"`
 	Console       Console    `json:"console"`
@@ -81,25 +82,36 @@ type Finding struct {
 	Hint     string `json:"hint"`
 }
 
+// Settings are the choices of one run.
+type Settings struct {
+	Online bool   // allow probes that ask the network (gh auth status)
+	Redact bool   // hide paths, names and text that came from a tool's output
+	FailOn string // "" or a severity (see ValidSeverity): ok is false when a finding reaches it
+}
+
 // Collect runs every probe and returns the report. It does not fail: a probe
 // that cannot answer leaves its field empty. opts configures the runner that
 // asks tools for their version (zero value: real processes, safe defaults).
-// online allows probes that ask the network (gh auth status).
-func Collect(ctx context.Context, sys System, toolVersion string, opts check.Options, online bool) Report {
+func Collect(ctx context.Context, sys System, toolVersion string, opts check.Options, cfg Settings) Report {
 	native := sys.Native()
 	r := Report{
 		SchemaVersion: SchemaVersion,
 		Command:       "env",
 		ToolVersion:   toolVersion,
 		OK:            true,
-		Online:        online,
+		Online:        cfg.Online,
+		FailOn:        cfg.FailOn,
 		OS:            collectOS(sys, native),
 		Shell:         collectShell(sys, native),
 		Console:       collectConsole(sys, native),
 		Privileges:    Privileges{Elevated: native.Elevated},
 	}
 	r.Tools, r.Path = collectTools(ctx, sys, opts)
-	r.Cwd, r.Git, r.GH = collectRepoFacts(ctx, sys, opts, online, r.Tools)
+	r.Cwd, r.Git, r.GH = collectRepoFacts(ctx, sys, opts, cfg.Online, r.Tools)
+	if cfg.Redact {
+		redact(&r) // before the findings, so no finding can carry a hidden value
+	}
 	r.Findings = findings(r)
+	r.OK = r.CountAtLeast(cfg.FailOn) == 0
 	return r
 }

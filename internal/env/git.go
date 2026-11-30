@@ -19,6 +19,7 @@ type Git struct {
 	Autocrlf         string   `json:"autocrlf"`     // true, false, input, other or ""
 	Eol              string   `json:"eol"`          // lf, crlf, native, other or ""
 	Gitattributes    *bool    `json:"gitattributes"`
+	fromTool         bool     // Detail is text git printed (redaction hides it)
 }
 
 // Identity is who commits will be attributed to. Only the class of the email

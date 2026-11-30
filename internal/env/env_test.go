@@ -153,11 +153,11 @@ func hermetic(s fakeSystem) check.Options {
 }
 
 func collectV(s fakeSystem, version string) Report {
-	return Collect(context.Background(), s, version, hermetic(s), false)
+	return Collect(context.Background(), s, version, hermetic(s), Settings{})
 }
 
 func collectOnline(s fakeSystem) Report {
-	return Collect(context.Background(), s, "v", hermetic(s), true)
+	return Collect(context.Background(), s, "v", hermetic(s), Settings{Online: true})
 }
 
 func collect(s fakeSystem) Report { return collectV(s, "v") }
@@ -591,6 +591,7 @@ const goldenJSON = `{
   "tool_version": "1.2.3",
   "redacted": false,
   "online": false,
+  "fail_on": "",
   "ok": true,
   "os": {
     "name": "darwin",
@@ -785,7 +786,7 @@ func TestRenderJSONGolden(t *testing.T) {
 
 func TestRenderJSONRealHostIsValidAndHasNoNullFindings(t *testing.T) {
 	var buf bytes.Buffer
-	if err := RenderJSON(&buf, Collect(context.Background(), Host{}, "dev", check.Options{}, false)); err != nil {
+	if err := RenderJSON(&buf, Collect(context.Background(), Host{}, "dev", check.Options{}, Settings{})); err != nil {
 		t.Fatal(err)
 	}
 	var v struct {

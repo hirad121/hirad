@@ -115,6 +115,9 @@ func plural(n int, one, many string) string {
 // callGitBash shows how to run a script with the Git Bash found off PATH, in
 // the syntax of the shell that started hirad (PowerShell by default).
 func callGitBash(r Report) string {
+	if r.Redacted {
+		return `bin\bash.exe in your Git for Windows folder (path hidden by --redact)`
+	}
 	if r.Shell.Kind == "cmd" {
 		return fmt.Sprintf("\"%s\" script.sh", r.Path.GitBash)
 	}

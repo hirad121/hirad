@@ -434,7 +434,7 @@ func TestRefusedToolsAreNeverResolvedOrStarted(t *testing.T) {
 	s := fakeSystem{goos: "windows", goarch: "amd64", home: `C:\Users\me`,
 		env: map[string]string{"PATH": `C:\Windows\system32;C:\Users\me\AppData\Local\Microsoft\WindowsApps;C:\nodejs`}}.
 		withFiles(`C:\Windows\system32\bash.exe`, `C:\Users\me\AppData\Local\Microsoft\WindowsApps\python3.exe`, `C:\nodejs\npm.cmd`)
-	r := Collect(context.Background(), s, "v", check.Options{Executor: refusingExec{t}}, false)
+	r := Collect(context.Background(), s, "v", check.Options{Executor: refusingExec{t}}, Settings{})
 	for _, name := range []string{"bash", "python3", "npm"} {
 		if got := tool(r, name); got.Status != "not_checked" || got.Detail == "" {
 			t.Errorf("%s: %+v", name, got)
@@ -451,7 +451,7 @@ func (unresolvableExec) LookPath(string) (string, error) { return "", exec.ErrNo
 
 func TestSeenOnPathButUnresolvableIsBrokenNotMissing(t *testing.T) {
 	s := unixSys("linux", "/opt/x", "/opt/x/git")
-	r := Collect(context.Background(), s, "v", check.Options{Executor: unresolvableExec{fakeExec{s}}}, false)
+	r := Collect(context.Background(), s, "v", check.Options{Executor: unresolvableExec{fakeExec{s}}}, Settings{})
 	g := tool(r, "git")
 	if g.Status != "broken" || !strings.Contains(g.Detail, "could not resolve") || len(g.Hits) != 1 {
 		t.Errorf("git: %+v", g)
@@ -627,7 +627,7 @@ func TestEveryToolListedAndOrderStable(t *testing.T) {
 func TestHostFindsGo(t *testing.T) {
 	// The real PATH walk and the real runner, on every CI OS: `go test` runs
 	// with go on PATH.
-	r := Collect(context.Background(), Host{}, "t", check.Options{}, false)
+	r := Collect(context.Background(), Host{}, "t", check.Options{}, Settings{})
 	g := tool(r, "go")
 	if g.Status != "ok" || !strings.HasPrefix(g.Version, "1.") || len(g.Hits) == 0 || g.Hits[0].Order != 1 || g.Hits[0].Class == "" {
 		t.Fatalf("go: %+v", g)
@@ -646,7 +646,7 @@ func TestToolNotFoundByTheWalkIsNeverResolvedByTheRunner(t *testing.T) {
 		dirs = append(dirs, fmt.Sprintf("/nope%d", i))
 	}
 	s := unixSys("linux", strings.Join(dirs, ":")+":/usr/bin", "/usr/bin/git")
-	r := Collect(context.Background(), s, "v", check.Options{Executor: refusingExec{t}}, false)
+	r := Collect(context.Background(), s, "v", check.Options{Executor: refusingExec{t}}, Settings{})
 	g := tool(r, "git")
 	if g.Status != "missing" || !strings.Contains(g.Detail, "some entries are not searched") {
 		t.Errorf("git: %+v", g)
@@ -654,7 +654,7 @@ func TestToolNotFoundByTheWalkIsNeverResolvedByTheRunner(t *testing.T) {
 
 	// An unreachable network entry is skipped, and says so for the tools it hides.
 	s = fakeSystem{goos: "windows", goarch: "amd64", env: map[string]string{"PATH": `\\server\share;C:\x`}}.withFiles(`\\server\share\git.exe`)
-	r = Collect(context.Background(), s, "v", check.Options{Executor: refusingExec{t}}, false)
+	r = Collect(context.Background(), s, "v", check.Options{Executor: refusingExec{t}}, Settings{})
 	if g := tool(r, "git"); g.Status != "missing" || g.Detail == "" {
 		t.Errorf("git behind a network entry: %+v", g)
 	}

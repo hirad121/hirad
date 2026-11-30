@@ -112,6 +112,11 @@ jobs:
           ./hirad-ci env
           ./hirad-ci env --json > env.json
           head -c 300 env.json
+          ./hirad-ci env --redact --json | grep -q '"redacted": true'
+          ./hirad-ci env --markdown | tee env.md
+          [ "$(grep -c '^```' env.md)" -eq 2 ]
+          ./hirad-ci env --json --fail-on warn > /dev/null || [ $? -eq 1 ]
+          ./hirad-ci env --fail-on nope > /dev/null 2>&1 || [ $? -eq 2 ]
 
       # The local gate (scripts/check.sh) must keep working on both systems: it is
       # what contributors run before pushing.

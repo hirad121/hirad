@@ -409,7 +409,7 @@ func TestHostGitProbeInARealRepo(t *testing.T) {
 	}
 	t.Chdir(repo)
 
-	r := Collect(context.Background(), Host{}, "t", check.Options{}, false)
+	r := Collect(context.Background(), Host{}, "t", check.Options{}, Settings{})
 	g := r.Git
 	if g.Status != "ok" || g.InRepo == nil || !*g.InRepo {
 		t.Fatalf("git: %+v (tools: %+v)", g, findTool(r.Tools, "git"))
@@ -422,7 +422,7 @@ func TestHostGitProbeInARealRepo(t *testing.T) {
 	}
 	// Outside any repo the real git exits 128 and that is a clean answer.
 	t.Chdir(dir)
-	g = Collect(context.Background(), Host{}, "t", check.Options{}, false).Git
+	g = Collect(context.Background(), Host{}, "t", check.Options{}, Settings{}).Git
 	if g.Status != "ok" || g.InRepo == nil || *g.InRepo {
 		t.Errorf("outside a repo: %+v", g)
 	}

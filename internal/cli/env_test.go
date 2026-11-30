@@ -117,3 +117,100 @@ func TestEnvOnlineFlag(t *testing.T) {
 		t.Errorf("help must document --online:\n%s", help)
 	}
 }
+
+// relPathSys has a relative PATH entry: one warn finding (relative_path_entry).
+type relPathSys struct{ fakeSys }
+
+func (relPathSys) Getenv(k string) string {
+	if k == "PATH" {
+		return ".:/usr/bin"
+	}
+	return ""
+}
+
+func runEnvWith(sys env.System, args ...string) (code int, out, errOut string) {
+	var o, e bytes.Buffer
+	code = run(context.Background(), append([]string{"env"}, args...), &o, &e, deps{sys: sys})
+	return code, o.String(), e.String()
+}
+
+func TestEnvFailOn(t *testing.T) {
+	sys := relPathSys{fakeSys{"linux", "amd64"}}
+	cases := []struct {
+		args []string
+		code int
+		ok   string // "ok" value expected in JSON
+	}{
+		{[]string{}, ExitOK, `"ok": true`}, // no flag: findings never change the exit code
+		{[]string{"--fail-on", "warn"}, ExitFailed, `"ok": false`},
+		{[]string{"--fail-on=warn"}, ExitFailed, `"ok": false`},
+		{[]string{"--fail-on", "review"}, ExitFailed, `"ok": false`},
+		{[]string{"--fail-on=info"}, ExitFailed, `"ok": false`},
+	}
+	for _, c := range cases {
+		code, out, errOut := runEnvWith(sys, append([]string{"--json"}, c.args...)...)
+		if code != c.code || !strings.Contains(out, c.ok) {
+			t.Errorf("%v: code %d, want %d\n%s", c.args, code, c.code, out)
+		}
+		if c.code == ExitFailed && (!strings.Contains(errOut, "--fail-on") || !strings.Contains(errOut, "1 finding at or above")) {
+			t.Errorf("%v: stderr %q", c.args, errOut)
+		}
+		if c.code == ExitOK && errOut != "" {
+			t.Errorf("%v: stderr %q", c.args, errOut)
+		}
+		if c.code == ExitFailed && !strings.Contains(out, `"fail_on"`) {
+			t.Errorf("%v: the report is still printed:\n%s", c.args, out)
+		}
+	}
+	// A machine with no findings passes even the strictest level.
+	if code, _, errOut := runEnvCmd(t, "--fail-on", "info"); code != ExitOK || errOut != "" {
+		t.Errorf("clean machine: code %d stderr %q", code, errOut)
+	}
+}
+
+func TestEnvFailOnUsageErrors(t *testing.T) {
+	for _, args := range [][]string{
+		{"--fail-on"}, {"--fail-on="}, {"--fail-on", "fail"}, {"--fail-on=Warn"}, {"--fail-on", "--json"},
+		{"--json", "--markdown"}, {"--markdown", "--json"},
+	} {
+		code, out, errOut := runEnvCmd(t, args...)
+		if code != ExitUsage || out != "" || !strings.Contains(errOut, "hirad help") {
+			t.Errorf("%v: code %d out %q err %q", args, code, out, errOut)
+		}
+	}
+	if _, _, errOut := runEnvCmd(t, "--fail-on", "fail"); !strings.Contains(errOut, "info, review or warn") {
+		t.Errorf("the error names the valid levels: %q", errOut)
+	}
+}
+
+func TestEnvMarkdownIsRedactedAndFenced(t *testing.T) {
+	code, out, errOut := runEnvCmd(t, "--markdown")
+	if code != ExitOK || errOut != "" {
+		t.Fatalf("code %d stderr %q", code, errOut)
+	}
+	if !strings.HasPrefix(out, "### hirad env (hirad ") || strings.Count(out, "```") != 2 || !strings.Contains(out, "Redacted") {
+		t.Errorf("markdown:\n%s", out)
+	}
+	// --redact on text and JSON.
+	_, out, _ = runEnvCmd(t, "--json", "--redact")
+	if !strings.Contains(out, `"redacted": true`) {
+		t.Errorf("--redact must be reported:\n%s", out)
+	}
+	_, out, _ = runEnvCmd(t, "--json")
+	if !strings.Contains(out, `"redacted": false`) {
+		t.Errorf("default is not redacted:\n%s", out)
+	}
+	// --markdown with --redact is fine (redundant), and combines with --fail-on.
+	if code, _, _ := runEnvWith(relPathSys{fakeSys{"linux", "amd64"}}, "--markdown", "--redact", "--fail-on", "warn"); code != ExitFailed {
+		t.Errorf("markdown honors --fail-on: %d", code)
+	}
+}
+
+func TestEnvHelpDocumentsNewFlags(t *testing.T) {
+	_, help, _ := runEnvCmd(t, "--help")
+	for _, want := range []string{"--markdown", "--redact", "--fail-on", "info, review or warn"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("help must mention %q:\n%s", want, help)
+		}
+	}
+}

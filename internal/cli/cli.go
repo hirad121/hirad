@@ -75,11 +75,16 @@ Exit codes:
 const envHelpText = `hirad env - show machine, shell and tool facts (read-only)
 
 Usage:
-  hirad env [--json] [--online]
+  hirad env [--json | --markdown] [--online] [--redact] [--fail-on LEVEL]
 
 Options:
-  --json    Print one JSON document on stdout instead of text (schema_version 1, draft)
-  --online  Also ask GitHub whether the gh login works (runs 'gh auth status')
+  --json         Print one JSON document on stdout instead of text (schema_version 1, draft)
+  --markdown     Print a block to paste into an issue or an agent prompt (implies --redact)
+  --online       Also ask GitHub whether the gh login works (runs 'gh auth status')
+  --redact       Hide paths (the file name stays), the git name, the gh login and
+                 text printed by tools, so the report is safe to share
+  --fail-on LEVEL
+                 Exit 1 when a finding is at or above LEVEL: info, review or warn
 
 Reports the OS and architecture (and emulation), the shell and terminal, console
 encoding, administrator/root, WSL and containers, and the tools on PATH (every
@@ -93,7 +98,7 @@ the WSL launcher, a batch file or a macOS developer-tool shim without developer 
 
 Exit codes:
   0  success
-  1  interrupted (Ctrl+C): the report is incomplete
+  1  a finding reached --fail-on, or interrupted (Ctrl+C: the report is incomplete)
   2  usage error
 `
 
@@ -138,13 +143,32 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) i
 }
 
 func runEnv(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
-	asJSON, online := false, false
-	for _, a := range args {
+	asJSON, asMarkdown := false, false
+	var cfg env.Settings
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		switch {
 		case a == "--json":
 			asJSON = true
+		case a == "--markdown":
+			asMarkdown = true
 		case a == "--online":
-			online = true
+			cfg.Online = true
+		case a == "--redact":
+			cfg.Redact = true
+		case a == "--fail-on" || strings.HasPrefix(a, "--fail-on="):
+			value, ok := strings.CutPrefix(a, "--fail-on=")
+			if !ok { // the value is the next argument
+				if i+1 == len(args) {
+					return usageError(stderr, "--fail-on needs a level: info, review or warn")
+				}
+				i++
+				value = args[i]
+			}
+			if !env.ValidSeverity(value) {
+				return usageError(stderr, fmt.Sprintf("unknown --fail-on level %q (use info, review or warn)", value))
+			}
+			cfg.FailOn = value
 		case a == "-h" || a == "--help":
 			if _, err := io.WriteString(stdout, envHelpText); err != nil {
 				return writeFailed(stderr, err)
@@ -157,15 +181,23 @@ func runEnv(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 		}
 	}
 
+	if asJSON && asMarkdown {
+		return usageError(stderr, "--json and --markdown cannot be combined")
+	}
+	cfg.Redact = cfg.Redact || asMarkdown // a report meant for pasting is always redacted
+
 	var sys env.System = env.Host{}
 	if d.sys != nil {
 		sys = d.sys
 	}
-	report := env.Collect(ctx, sys, version.Version, d.opts, online)
+	report := env.Collect(ctx, sys, version.Version, d.opts, cfg)
 	var err error
-	if asJSON {
+	switch {
+	case asJSON:
 		err = env.RenderJSON(stdout, report)
-	} else {
+	case asMarkdown:
+		err = env.RenderMarkdown(stdout, report)
+	default:
 		err = env.RenderText(stdout, report)
 	}
 	if err != nil {
@@ -173,6 +205,15 @@ func runEnv(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	}
 	if ctx.Err() != nil {
 		fmt.Fprintln(stderr, "hirad: interrupted: the report is incomplete")
+		return ExitFailed
+	}
+	if !report.OK {
+		n := report.CountAtLeast(cfg.FailOn)
+		word := "findings"
+		if n == 1 {
+			word = "finding"
+		}
+		fmt.Fprintf(stderr, "hirad: --fail-on %s: %d %s at or above this level\n", cfg.FailOn, n, word)
 		return ExitFailed
 	}
 	return ExitOK

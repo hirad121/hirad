@@ -20,6 +20,7 @@ type Tool struct {
 	Detail    string `json:"detail"`    // why the version is unknown (empty when ok or missing)
 	Duplicate bool   `json:"duplicate"` // found in two or more installations
 	Hits      []Hit  `json:"hits"`
+	fromTool  bool   // Detail is text the tool printed (redaction hides it)
 }
 
 // Hit is one copy of a tool on PATH, in PATH order.
@@ -189,7 +190,7 @@ func collectTools(ctx context.Context, sys System, opts check.Options) ([]Tool, 
 			r := results[index[i]]
 			t.Status, t.Version = string(r.Status), r.Version
 			if r.Status != check.StatusOK && r.Status != check.StatusMissing {
-				t.Detail = displayText(sys, r.Detail)
+				t.Detail, t.fromTool = displayText(sys, r.Detail), r.Detail != ""
 			}
 			if r.Status == check.StatusMissing {
 				// The walk saw a file but the system cannot resolve it.

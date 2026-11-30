@@ -172,6 +172,21 @@ func orUnknown(s string) string {
 	return s
 }
 
+// RenderMarkdown writes the report for pasting into an issue or an agent
+// prompt: a heading and the text report inside ONE fenced block. Every
+// backtick is replaced before writing, so no value can close the fence or
+// add markup. The caller redacts first (the command does).
+func RenderMarkdown(w io.Writer, r Report) error {
+	var text strings.Builder
+	if err := RenderText(&text, r); err != nil {
+		return err
+	}
+	clean := func(s string) string { return strings.ReplaceAll(ascii(s), "`", "'") }
+	body := strings.ReplaceAll(strings.TrimPrefix(text.String(), "hirad env\n\n"), "`", "'")
+	_, err := fmt.Fprintf(w, "### hirad env (hirad %s)\n\n```text\n%s```\n", clean(r.ToolVersion), body)
+	return err
+}
+
 // RenderText writes a short human-readable report. ASCII only: the Windows
 // console may use a legacy code page.
 func RenderText(w io.Writer, r Report) error {
@@ -182,6 +197,9 @@ func RenderText(w io.Writer, r Report) error {
 
 	fmt.Fprintln(bw, "hirad env")
 	fmt.Fprintln(bw)
+	if r.Redacted {
+		line("Redacted", "yes (paths, names and tool output text are hidden)")
+	}
 	osName := r.OS.Distro
 	if osName == "" {
 		osName = r.OS.Name

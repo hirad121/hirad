@@ -89,6 +89,7 @@ func collectRepoFacts(ctx context.Context, sys System, opts check.Options, onlin
 		if cfg.Status != check.StatusOK {
 			git = notCheckedGit(sys, "")
 			git.Status, git.Detail = string(cfg.Status), displayText(sys, cfg.Detail)
+			git.fromTool = cfg.Detail != ""
 		} else {
 			revValue := ""
 			if rev.Status == check.StatusOK {

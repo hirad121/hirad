@@ -74,6 +74,8 @@ if out="$(bash scripts/build.sh "$goos" "$(go env GOARCH)" 0.0.0-check "$bin" 2>
   pass "scripts/build.sh"
   run "hirad help and version" bash -c "'$bin' help > /dev/null && '$bin' version > /dev/null"
   run "hirad env (text and JSON, exit 0)" bash -c "'$bin' env > /dev/null && '$bin' env --json | grep -q '\"schema_version\": 1'"
+  run "hirad env --markdown is one fenced block" bash -c "[ \$('$bin' env --markdown | grep -c '^\`\`\`') -eq 2 ]"
+  run "hirad env --fail-on exits 0 or 1, a bad level 2" bash -c "'$bin' env --fail-on warn > /dev/null; [ \$? -le 1 ] && { '$bin' env --fail-on nope > /dev/null 2>&1; [ \$? -eq 2 ]; }"
   run "hirad rejects an unknown command with exit 2" bash -c "'$bin' bogus > /dev/null 2>&1; [ \$? -eq 2 ]"
   run "hirad doctor exits 0 or 1" bash -c "'$bin' doctor > /dev/null; [ \$? -le 1 ]"
   if [ "$goos" != "windows" ]; then
