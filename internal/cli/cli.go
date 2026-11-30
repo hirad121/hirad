@@ -75,14 +75,17 @@ Exit codes:
 const envHelpText = `hirad env - show machine, shell and tool facts (read-only)
 
 Usage:
-  hirad env [--json]
+  hirad env [--json] [--online]
 
 Options:
   --json    Print one JSON document on stdout instead of text (schema_version 1, draft)
+  --online  Also ask GitHub whether the gh login works (runs 'gh auth status')
 
 Reports the OS and architecture (and emulation), the shell and terminal, console
 encoding, administrator/root, WSL and containers, and the tools on PATH (every
-copy, where it comes from, the version of the first one) with findings and fix hints.
+copy, where it comes from, the version of the first one), the git identity (never the
+email address), line endings, the folder (cloud-sync, git repo), and the gh token
+variable names, with findings and fix hints.
 
 It reads facts only. It never installs, updates or uploads anything, and it asks
 a tool for its version only with a fixed argument, never a Microsoft Store alias,
@@ -135,11 +138,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) i
 }
 
 func runEnv(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
-	asJSON := false
+	asJSON, online := false, false
 	for _, a := range args {
 		switch {
 		case a == "--json":
 			asJSON = true
+		case a == "--online":
+			online = true
 		case a == "-h" || a == "--help":
 			if _, err := io.WriteString(stdout, envHelpText); err != nil {
 				return writeFailed(stderr, err)
@@ -156,7 +161,7 @@ func runEnv(ctx context.Context, args []string, stdout, stderr io.Writer, d deps
 	if d.sys != nil {
 		sys = d.sys
 	}
-	report := env.Collect(ctx, sys, version.Version, d.opts)
+	report := env.Collect(ctx, sys, version.Version, d.opts, online)
 	var err error
 	if asJSON {
 		err = env.RenderJSON(stdout, report)

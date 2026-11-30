@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hirad121/hirad/internal/check"
@@ -20,21 +21,30 @@ type fakeSystem struct {
 	exists       map[string]bool
 	native       Native
 
-	stat       map[string]FileState // keys lower-cased on Windows
-	ids        map[string]string    // path -> file identity; default is the path itself
-	outs       map[string]string    // "<path>|<args>" -> stdout of a version probe
+	stat       map[string]FileState  // keys lower-cased on Windows
+	ids        map[string]string     // path -> file identity; default is the path itself
+	outs       map[string]string     // "<path>|<args>" -> stdout of a version probe
+	res        map[string]fakeResult // "<path>|<args>" -> full result (stderr, exit code)
+	cwd        string
 	home       string
 	noDevTools bool
 	statCalls  *[]string
+	envSeen    *envLog       // every env entry handed to a process
 	blockStat  chan struct{} // when set, Stat blocks until it is closed
 }
 
-func (f fakeSystem) GOOS() string            { return f.goos }
-func (f fakeSystem) GOARCH() string          { return f.goarch }
-func (f fakeSystem) Getenv(k string) string  { return f.env[k] }
-func (f fakeSystem) Exists(p string) bool    { return f.exists[p] }
-func (f fakeSystem) Native() Native          { return f.native }
-func (f fakeSystem) HomeDir() string         { return f.home }
+func (f fakeSystem) GOOS() string           { return f.goos }
+func (f fakeSystem) GOARCH() string         { return f.goarch }
+func (f fakeSystem) Getenv(k string) string { return f.env[k] }
+func (f fakeSystem) Exists(p string) bool   { return f.exists[p] }
+func (f fakeSystem) Native() Native         { return f.native }
+func (f fakeSystem) HomeDir() string        { return f.home }
+func (f fakeSystem) Getwd() (string, error) {
+	if f.cwd == "" {
+		return "", errors.New("no cwd")
+	}
+	return f.cwd, nil
+}
 func (f fakeSystem) DevToolsInstalled() bool { return !f.noDevTools }
 
 func (f fakeSystem) key(p string) string {
@@ -88,16 +98,66 @@ func (e fakeExec) LookPath(file string) (string, error) {
 	return "", exec.ErrNotFound
 }
 
-func (e fakeExec) Run(_ context.Context, path string, args, _ []string, _ string) (check.Output, error) {
+// envLog collects environments from probes that run in parallel.
+type envLog struct {
+	mu   sync.Mutex
+	vals []string
+}
+
+func (l *envLog) add(env []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.vals = append(l.vals, env...)
+}
+
+func (l *envLog) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.vals...)
+}
+
+// fakeResult is a scripted process result.
+type fakeResult struct {
+	stdout, stderr string
+	code           int
+}
+
+// codeErr is a process that exited with a code.
+type codeErr struct{ code int }
+
+func (e codeErr) Error() string { return fmt.Sprintf("exit status %d", e.code) }
+func (e codeErr) ExitCode() int { return e.code }
+
+func (e fakeExec) Run(_ context.Context, path string, args, env []string, _ string) (check.Output, error) {
 	key := path + "|" + strings.Join(args, " ")
+	if e.s.envSeen != nil {
+		e.s.envSeen.add(env)
+	}
+	if r, ok := e.s.res[key]; ok {
+		out := check.Output{Stdout: r.stdout, Stderr: r.stderr, ExitCode: r.code}
+		if r.code != 0 {
+			return out, codeErr{r.code}
+		}
+		return out, nil
+	}
 	if out, ok := e.s.outs[key]; ok {
 		return check.Output{Stdout: out}, nil
 	}
 	return check.Output{}, fmt.Errorf("unscripted command %q", key)
 }
 
+// hermetic keeps the real environment out of the fake processes: a test must
+// not pass because the machine running it happens to set a variable.
+func hermetic(s fakeSystem) check.Options {
+	return check.Options{Executor: fakeExec{s}, Env: []string{"PATH=/fake"}}
+}
+
 func collectV(s fakeSystem, version string) Report {
-	return Collect(context.Background(), s, version, check.Options{Executor: fakeExec{s}})
+	return Collect(context.Background(), s, version, hermetic(s), false)
+}
+
+func collectOnline(s fakeSystem) Report {
+	return Collect(context.Background(), s, "v", hermetic(s), true)
 }
 
 func collect(s fakeSystem) Report { return collectV(s, "v") }
@@ -530,6 +590,7 @@ const goldenJSON = `{
   "command": "env",
   "tool_version": "1.2.3",
   "redacted": false,
+  "online": false,
   "ok": true,
   "os": {
     "name": "darwin",
@@ -652,6 +713,37 @@ const goldenJSON = `{
       "hits": []
     }
   ],
+  "cwd": {
+    "class": "normal"
+  },
+  "git": {
+    "status": "ok",
+    "detail": "",
+    "in_repo": true,
+    "dubious_ownership": false,
+    "identity": {
+      "name": "Ada Example",
+      "name_scope": "global",
+      "email_class": "github_noreply",
+      "email_scope": "global"
+    },
+    "identity_env": [],
+    "autocrlf": "input",
+    "eol": "",
+    "gitattributes": true
+  },
+  "gh": {
+    "token_env_vars": [],
+    "auth": {
+      "status": "not_checked",
+      "detail": "needs --online (asks GitHub to check the login)",
+      "host": "",
+      "login": "",
+      "token_source": "",
+      "scopes": [],
+      "powerful_scopes": []
+    }
+  },
   "findings": []
 }
 `
@@ -668,8 +760,17 @@ func goldenSystem() fakeSystem {
 			"/opt/homebrew/bin/git|--version": "git version 2.47.0\n",
 			"/usr/bin/python3|--version":      "Python 3.9.6\n",
 		},
+		cwd: "/Users/me/dev/proj", home: "/Users/me",
+		res: map[string]fakeResult{
+			"/opt/homebrew/bin/git|-C /Users/me/dev/proj rev-parse --show-toplevel": {stdout: "/Users/me/dev/proj\n"},
+			"/opt/homebrew/bin/git|-C /Users/me/dev/proj config --show-scope --show-origin -z --get-regexp " + gitConfigKeys: {
+				stdout: rec("global", "file:/Users/me/.gitconfig", "user.name", "Ada Example") +
+					rec("global", "file:/Users/me/.gitconfig", "user.email", "1+ada@users.noreply.github.com") +
+					rec("local", "file:.git/config", "core.autocrlf", "input"),
+			},
+		},
 	}
-	return s.withFiles("/opt/homebrew/bin/git", "/usr/bin/git", "/usr/bin/python3")
+	return s.withFiles("/opt/homebrew/bin/git", "/usr/bin/git", "/usr/bin/python3", "/Users/me/dev/proj/.gitattributes")
 }
 
 func TestRenderJSONGolden(t *testing.T) {
@@ -684,7 +785,7 @@ func TestRenderJSONGolden(t *testing.T) {
 
 func TestRenderJSONRealHostIsValidAndHasNoNullFindings(t *testing.T) {
 	var buf bytes.Buffer
-	if err := RenderJSON(&buf, Collect(context.Background(), Host{}, "dev", check.Options{})); err != nil {
+	if err := RenderJSON(&buf, Collect(context.Background(), Host{}, "dev", check.Options{}, false)); err != nil {
 		t.Fatal(err)
 	}
 	var v struct {

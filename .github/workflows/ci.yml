@@ -113,6 +113,11 @@ jobs:
           ./hirad-ci env --json > env.json
           head -c 300 env.json
 
+      # The local gate (scripts/check.sh) must keep working on both systems: it is
+      # what contributors run before pushing.
+      - name: scripts/check.sh
+        run: bash scripts/check.sh
+
       # The macOS and Windows-on-ARM code is build-tagged; vet every target so a
       # break there cannot hide until a native runner exists.
       - name: Vet all release targets

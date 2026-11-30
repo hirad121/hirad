@@ -28,6 +28,7 @@ type Report struct {
 	Command       string     `json:"command"`
 	ToolVersion   string     `json:"tool_version"`
 	Redacted      bool       `json:"redacted"`
+	Online        bool       `json:"online"` // network probes (gh auth status) were allowed
 	OK            bool       `json:"ok"`
 	OS            OS         `json:"os"`
 	Shell         Shell      `json:"shell"`
@@ -35,6 +36,9 @@ type Report struct {
 	Privileges    Privileges `json:"privileges"`
 	Path          PathInfo   `json:"path"`
 	Tools         []Tool     `json:"tools"`
+	Cwd           Cwd        `json:"cwd"`
+	Git           Git        `json:"git"`
+	GH            GH         `json:"gh"`
 	Findings      []Finding  `json:"findings"`
 }
 
@@ -80,19 +84,22 @@ type Finding struct {
 // Collect runs every probe and returns the report. It does not fail: a probe
 // that cannot answer leaves its field empty. opts configures the runner that
 // asks tools for their version (zero value: real processes, safe defaults).
-func Collect(ctx context.Context, sys System, toolVersion string, opts check.Options) Report {
+// online allows probes that ask the network (gh auth status).
+func Collect(ctx context.Context, sys System, toolVersion string, opts check.Options, online bool) Report {
 	native := sys.Native()
 	r := Report{
 		SchemaVersion: SchemaVersion,
 		Command:       "env",
 		ToolVersion:   toolVersion,
 		OK:            true,
+		Online:        online,
 		OS:            collectOS(sys, native),
 		Shell:         collectShell(sys, native),
 		Console:       collectConsole(sys, native),
 		Privileges:    Privileges{Elevated: native.Elevated},
 	}
 	r.Tools, r.Path = collectTools(ctx, sys, opts)
+	r.Cwd, r.Git, r.GH = collectRepoFacts(ctx, sys, opts, online, r.Tools)
 	r.Findings = findings(r)
 	return r
 }

@@ -12,6 +12,7 @@ type System interface {
 	SameFile(a, b string) bool  // both paths name the same file (symlink, repeated PATH entry)
 	HomeDir() string            // replaced by "~" in every reported path
 	DevToolsInstalled() bool    // macOS developer tools confirmed (true on other systems)
+	Getwd() (string, error)     // the current folder; never printed
 	Native() Native
 }
 

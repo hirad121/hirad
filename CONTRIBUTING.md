@@ -12,6 +12,8 @@ go test ./...
 go build ./...
 ```
 
+`bash scripts/check.sh` runs all of these (and vets every platform, tests with `-race` when a C compiler exists, and smoke-tests the built binary) in one go; run it before you push.
+
 CI runs the same checks on Windows and Linux, plus `go test -race` and `govulncheck`.
 
 ## Rules

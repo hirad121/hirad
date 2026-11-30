@@ -120,7 +120,14 @@ func runOne(ctx context.Context, c Check, opts Options, env []string, dir string
 	tctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	out, err := opts.Executor.Run(tctx, path, c.Args, env, dir)
+	runEnv := env
+	if len(c.Env) > 0 {
+		runEnv = append(append([]string(nil), env...), c.Env...)
+	}
+	out, err := opts.Executor.Run(tctx, path, c.Args, runEnv, dir)
+	if err != nil && acceptedExit(err, c.AcceptExit) {
+		err = nil
+	}
 	if err != nil {
 		switch {
 		case ctx.Err() != nil: // the whole run was canceled, not just this check
@@ -134,11 +141,19 @@ func runOne(ctx context.Context, c Check, opts Options, env []string, dir string
 		return res
 	}
 
-	if c.Parse == nil {
+	var (
+		version string
+		perr    error
+	)
+	switch {
+	case c.ParseOutput != nil:
+		version, perr = c.ParseOutput(out)
+	case c.Parse != nil:
+		version, perr = c.Parse(out.Stdout + "\n" + out.Stderr)
+	default:
 		res.Status, res.Detail = StatusBroken, "internal error: check has no parser"
 		return res
 	}
-	version, perr := c.Parse(out.Stdout + "\n" + out.Stderr)
 	if perr != nil {
 		res.Status = StatusBroken
 		res.Detail = "unexpected output: " + Snippet(out.Stdout+"\n"+out.Stderr)
@@ -146,6 +161,21 @@ func runOne(ctx context.Context, c Check, opts Options, env []string, dir string
 	}
 	res.Status, res.Version = StatusOK, version
 	return res
+}
+
+// acceptedExit reports whether err is an exit with a code listed in accept. Any
+// error type with an ExitCode method counts (*exec.ExitError, test doubles).
+func acceptedExit(err error, accept []int) bool {
+	var ee interface{ ExitCode() int }
+	if len(accept) == 0 || !errors.As(err, &ee) {
+		return false
+	}
+	for _, c := range accept {
+		if ee.ExitCode() == c {
+			return true
+		}
+	}
+	return false
 }
 
 func notChecked(res Result, why string) Result {

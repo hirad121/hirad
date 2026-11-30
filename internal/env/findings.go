@@ -34,6 +34,7 @@ func findings(r Report) []Finding {
 			"Use Out-File -Encoding utf8 for files, double-check quotes in arguments, or use PowerShell 7 (pwsh).")
 	}
 	out = append(out, toolFindings(r)...)
+	out = append(out, repoFindings(r)...)
 	if r.Console.UTF8 != nil && !*r.Console.UTF8 {
 		hint := "Set LANG or LC_ALL to a UTF-8 locale (for example C.UTF-8) if non-ASCII text looks garbled; hirad's own text output stays ASCII."
 		if r.OS.Name == "windows" {

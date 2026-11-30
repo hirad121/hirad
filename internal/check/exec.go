@@ -15,6 +15,7 @@ type Output struct {
 	Stdout    string
 	Stderr    string
 	Truncated bool // output exceeded the limit and was cut
+	ExitCode  int  // exit code when the process ran and exited non-zero; 0 otherwise
 }
 
 // Executor abstracts process execution so the runner can be tested with fakes.
@@ -62,6 +63,10 @@ func (e OSExecutor) Run(ctx context.Context, path string, args, env []string, di
 		Stdout:    stdout.buf.String(),
 		Stderr:    stderr.buf.String(),
 		Truncated: stdout.truncated || stderr.truncated,
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		out.ExitCode = exitErr.ExitCode()
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return out, ctxErr

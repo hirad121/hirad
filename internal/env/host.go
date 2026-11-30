@@ -76,6 +76,9 @@ func (Host) HomeDir() string {
 	return h
 }
 
+// Getwd returns the current folder.
+func (Host) Getwd() (string, error) { return os.Getwd() }
+
 // DevToolsInstalled is only meaningful on macOS; elsewhere it is true.
 func (Host) DevToolsInstalled() bool {
 	return runtime.GOOS != "darwin" || check.HostDevToolsInstalled()

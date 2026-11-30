@@ -84,6 +84,87 @@ func renderTools(bw *bufio.Writer, r Report) {
 	}
 }
 
+func renderRepo(bw *bufio.Writer, r Report) {
+	line := func(label, format string, a ...any) {
+		fmt.Fprintf(bw, "  %-10s %s\n", label, strings.TrimRight(fmt.Sprintf(format, a...), " "))
+	}
+	fmt.Fprintln(bw)
+	fmt.Fprintln(bw, "Folder, git and gh")
+	repo := "git repo unknown"
+	if r.Git.InRepo != nil {
+		repo = "not in a git repo"
+		if *r.Git.InRepo {
+			repo = "inside a git repo"
+		}
+	}
+	line("Folder", "%s, %s", orUnknown(r.Cwd.Class), repo)
+	g := r.Git
+	if g.Status != "ok" {
+		line("Git", "%s: %s", statusWordFor(g.Status), ascii(g.Detail))
+	} else {
+		name := ascii(g.Identity.Name)
+		if name == "" {
+			name = "not set"
+		}
+		line("Git name", "%s%s", name, scopeNote(g.Identity.NameScope))
+		line("Git email", "%s%s", g.Identity.EmailClass, scopeNote(g.Identity.EmailScope))
+		extra := "autocrlf " + orUnset(g.Autocrlf)
+		if g.Gitattributes != nil {
+			extra += ", .gitattributes " + yesNo(g.Gitattributes)
+		}
+		if g.DubiousOwnership {
+			extra += ", dubious ownership"
+		}
+		line("Git", "%s", extra)
+		if len(g.IdentityEnv) > 0 {
+			line("Git env", "%s", strings.Join(g.IdentityEnv, ", "))
+		}
+	}
+	tokens := "none"
+	if len(r.GH.TokenEnvVars) > 0 {
+		tokens = strings.Join(r.GH.TokenEnvVars, ", ")
+	}
+	line("gh tokens", "%s (variable names only)", tokens)
+	a := r.GH.Auth
+	switch a.Status {
+	case "ok":
+		scopes := "none"
+		if len(a.Scopes) > 0 {
+			scopes = strings.Join(a.Scopes, ", ")
+		}
+		line("gh login", "%s on %s (%s)", orUnknown(a.Login), orUnknown(a.Host), orUnknown(a.TokenSource))
+		line("gh scopes", "%s", ascii(scopes))
+	default:
+		line("gh login", "%s: %s", statusWordFor(a.Status), ascii(a.Detail))
+	}
+}
+
+func scopeNote(scope string) string {
+	if scope == "" {
+		return ""
+	}
+	return " (" + scope + ")"
+}
+
+func orUnset(s string) string {
+	if s == "" {
+		return "not set"
+	}
+	return s
+}
+
+func statusWordFor(status string) string {
+	switch status {
+	case "not_checked":
+		return "not checked"
+	case "timed_out":
+		return "timed out"
+	case "not_logged_in":
+		return "not logged in"
+	}
+	return status
+}
+
 func orUnknown(s string) string {
 	if s == "" {
 		return "unknown"
@@ -121,6 +202,7 @@ func RenderText(w io.Writer, r Report) error {
 		line("Container", "%s", yesNo(r.OS.Container))
 	}
 	renderTools(bw, r)
+	renderRepo(bw, r)
 	fmt.Fprintln(bw)
 	if len(r.Findings) == 0 {
 		fmt.Fprintln(bw, "Findings: none")

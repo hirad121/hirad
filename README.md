@@ -28,7 +28,7 @@ hirad env               # short text report
 hirad env --json        # machine-readable output (draft schema, not stable yet)
 ```
 
-Read-only facts about the machine and shell for people and AI agents. Unreleased and still changing. Today it reports the operating system and version, the build and machine architecture (and whether hirad runs emulated, for example under Rosetta or Windows on ARM), the parent shell, terminal, console encoding, whether it runs as administrator/root, inside WSL or in a container, the tools on PATH (bash, git, gh, node, npm, python, python3, go, docker: every copy, where it comes from, and the version of the first one), plus findings with fix hints (WSL bash instead of Git Bash, duplicate installs, Microsoft Store aliases, relative PATH entries, missing macOS developer tools). It never runs a Store alias, the WSL launcher, a batch file or a macOS developer-tool shim without developer tools. Paths of other user accounts are shown as `~other` and your own home as `~`. Exit codes: `0` success, `1` interrupted with Ctrl+C (the report is incomplete), `2` usage error. More probes (git identity, gh login) are planned.
+Read-only facts about the machine and shell for people and AI agents. Unreleased and still changing. Today it reports the operating system and version, the build and machine architecture (and whether hirad runs emulated, for example under Rosetta or Windows on ARM), the parent shell, terminal, console encoding, whether it runs as administrator/root, inside WSL or in a container, the tools on PATH (bash, git, gh, node, npm, python, python3, go, docker: every copy, where it comes from, and the version of the first one), plus findings with fix hints (WSL bash instead of Git Bash, duplicate installs, Microsoft Store aliases, relative PATH entries, missing macOS developer tools). It never runs a Store alias, the WSL launcher, a batch file or a macOS developer-tool shim without developer tools. Git and folder: `hirad env` also reports the git commit identity for the current folder (the name and where it comes from; for the email only its kind, never the address), line-ending settings, whether the folder is inside a cloud-sync folder (OneDrive, Dropbox, iCloud, Google Drive) and whether git refuses it (dubious ownership). `hirad env --online` also runs `gh auth status` to report the GitHub login (account, host, token scopes; never the token); without `--online` it only lists the names of token variables that are set. Paths of other user accounts are shown as `~other` and your own home as `~`. Exit codes: `0` success, `1` interrupted with Ctrl+C (the report is incomplete), `2` usage error. More probes (git identity, gh login) are planned.
 
 ## Install
 
@@ -61,6 +61,12 @@ On Windows, `bash` in PowerShell may be WSL's bash, which has no Go. Use Git Bas
 
 ```
 & 'C:\Program Files\Git\bin\bash.exe' scripts/build.sh windows amd64 0.0.0-dev hirad.exe
+```
+
+Before pushing, run every check CI runs (formatting, vet for all platforms, tests, build, and a smoke test of the real binary):
+
+```
+bash scripts/check.sh              # add --quick to skip the other platforms, --no-race without a C compiler
 ```
 
 ## License

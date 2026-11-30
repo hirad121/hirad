@@ -64,6 +64,15 @@ func TestDevToolsInstalled(t *testing.T) {
 	}
 }
 
+func TestHostDevToolsInstalledIsStable(t *testing.T) {
+	// The real answer depends on the machine; it must not change between calls
+	// (it is computed once) and must not panic anywhere.
+	first := HostDevToolsInstalled()
+	if HostDevToolsInstalled() != first {
+		t.Error("HostDevToolsInstalled must be computed once")
+	}
+}
+
 func TestPathGuard(t *testing.T) {
 	missing := func() bool { return false }
 	present := func() bool { return true }

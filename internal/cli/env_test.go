@@ -23,6 +23,7 @@ func (fakeSys) Stat(string) env.FileState       { return env.FileState{} }
 func (fakeSys) SameFile(string, string) bool    { return false }
 func (fakeSys) HomeDir() string                 { return "" }
 func (fakeSys) DevToolsInstalled() bool         { return true }
+func (fakeSys) Getwd() (string, error)          { return "", errors.New("no cwd") }
 
 func runEnvCmd(t *testing.T, args ...string) (code int, out, errOut string) {
 	t.Helper()
@@ -97,5 +98,22 @@ func TestEnvInterruptedIsNotSuccess(t *testing.T) {
 	}
 	if !strings.Contains(e.String(), "interrupted") || !strings.Contains(o.String(), "hirad env") {
 		t.Errorf("stderr %q stdout %q: the partial report is still printed", e.String(), o.String())
+	}
+}
+
+func TestEnvOnlineFlag(t *testing.T) {
+	code, out, errOut := runEnvCmd(t, "--online", "--json")
+	if code != ExitOK || errOut != "" {
+		t.Fatalf("code %d stderr %q", code, errOut)
+	}
+	if !strings.Contains(out, `"online": true`) {
+		t.Errorf("--online must be reported:\n%s", out)
+	}
+	_, out, _ = runEnvCmd(t, "--json")
+	if !strings.Contains(out, `"online": false`) {
+		t.Errorf("default is offline:\n%s", out)
+	}
+	if _, help, _ := runEnvCmd(t, "--help"); !strings.Contains(help, "--online") {
+		t.Errorf("help must document --online:\n%s", help)
 	}
 }

@@ -28,6 +28,7 @@ type Hit struct {
 	Class string `json:"class"`
 	Path  string `json:"path"` // home replaced by ~, control characters removed
 	root  string // installation, so entry points of one install count once
+	raw   string // the real path (Path has the home redacted); used to run the tool
 }
 
 // PathInfo describes PATH itself.
@@ -196,7 +197,7 @@ func collectTools(ctx context.Context, sys System, opts check.Options) ([]Tool, 
 			}
 		}
 		for n, h := range hits[s.name] {
-			t.Hits = append(t.Hits, Hit{Order: n + 1, Class: h.class, Path: displayPath(sys, h.path), root: installRoot(sys.GOOS(), h.path)})
+			t.Hits = append(t.Hits, Hit{Order: n + 1, Class: h.class, Path: displayPath(sys, h.path), root: installRoot(sys.GOOS(), h.path), raw: h.path})
 		}
 		// A Store alias or the WSL launcher is not an installation of the tool.
 		t.Duplicate = installs(t, func(c string) bool { return c != ClassStoreAlias && c != ClassWSLLauncher }) > 1
