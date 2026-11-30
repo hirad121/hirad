@@ -52,7 +52,9 @@ run "go test ${test_args[*]}" go test -count=1 "${test_args[@]}"
 run "go build" go build ./...
 
 # 4. Repository hygiene on tracked files.
-crlf="$(git ls-files '*.go' '*.sh' '*.yml' | xargs grep -l $'\r' 2> /dev/null)"
+# Committed content only (`i/` = the index); a Windows checkout may add CRLF to the work tree.
+# Not `grep $'\r'`: Git Bash's grep drops the CR from the pattern and matches every file.
+crlf="$(git ls-files --eol '*.go' '*.sh' '*.yml' | grep -E 'i/(crlf|mixed)' | cut -f2)"
 if [ -z "$crlf" ]; then pass "no CRLF in Go, shell and YAML files"; else fail "CRLF line endings"; printf '%s\n' "$crlf" | sed 's/^/      /'; fi
 en="$(printf '\xe2\x80\x93')" em="$(printf '\xe2\x80\x94')"
 dashes="$(git grep -nIF -e "$en" -e "$em" 2> /dev/null)"
