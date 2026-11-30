@@ -61,11 +61,14 @@ func gitCheck(goos string) check.Check {
 		hint = "winget install --id Git.Git -e"
 	case "linux":
 		hint = "install the git package with your package manager, e.g. sudo apt install git"
+	case "darwin":
+		hint = "run xcode-select --install (Command Line Tools) or brew install git"
 	}
 	return check.Check{
 		ID: "git", Name: "Git", Group: GroupCore, Required: true,
 		Program: "git", Args: []string{"--version"},
 		Timeout: 5 * time.Second, Parse: parseGit, Hint: hint,
+		RejectPath: pathGuard(goos),
 	}
 }
 
@@ -104,7 +107,7 @@ func pythonCheck(goos string) check.Check {
 		ID: "python", Name: "Python", Group: GroupCore, Required: true,
 		Program: pythonProgram(goos), Args: []string{"--version"},
 		Timeout: 5 * time.Second, Parse: parsePython, Hint: pythonHint(goos),
-		RejectPath: storePlaceholderGuard(goos),
+		RejectPath: pathGuard(goos),
 	}
 }
 
@@ -114,24 +117,16 @@ func pipCheck(goos string) check.Check {
 		ID: "pip", Name: "pip", Group: GroupCore, Required: true,
 		Program: pythonProgram(goos), Args: []string{"-m", "pip", "--version"},
 		Timeout: 10 * time.Second, Parse: parsePip, Hint: pythonHint(goos),
-		RejectPath: storePlaceholderGuard(goos),
+		RejectPath: pathGuard(goos),
 	}
 }
 
-// storePlaceholderGuard refuses to run anything resolved under a WindowsApps
-// folder: a Microsoft Store placeholder can open the Store. Real Store-installed
-// Python is also refused (conservative; it cannot be told apart without
-// running it).
-func storePlaceholderGuard(goos string) func(string) string {
-	if goos != "windows" {
-		return nil
-	}
-	return func(path string) string {
-		if strings.Contains(strings.ToLower(strings.ReplaceAll(path, "/", `\`)), `\windowsapps\`) {
-			return "Microsoft Store placeholder (WindowsApps), not run; install Python or turn off the python.exe App execution alias"
-		}
-		return ""
-	}
+// pathGuard refuses to run a resolved program that could open a dialog instead
+// of answering: a Microsoft Store placeholder on Windows (real Store-installed
+// Python is refused too, it cannot be told apart without running it) and a
+// developer-tools shim on a Mac without developer tools.
+func pathGuard(goos string) func(string) string {
+	return check.PathGuard(goos, check.HostDevToolsInstalled)
 }
 
 var (

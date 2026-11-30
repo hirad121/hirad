@@ -92,8 +92,8 @@ func TestNeverRunsPyLauncher(t *testing.T) {
 	}
 }
 
-func TestStorePlaceholderGuard(t *testing.T) {
-	g := storePlaceholderGuard("windows")
+func TestPathGuardWindows(t *testing.T) {
+	g := pathGuard("windows")
 	for _, p := range []string{
 		`C:\Users\x\AppData\Local\Microsoft\WindowsApps\python3.9.exe`,
 		`c:\users\x\appdata\local\microsoft\windowsapps\PYTHON.EXE`,
@@ -113,11 +113,31 @@ func TestStorePlaceholderGuard(t *testing.T) {
 			t.Errorf("should allow %q, got %q", p, r)
 		}
 	}
-	if storePlaceholderGuard("linux") != nil {
+	if pathGuard("linux") != nil {
 		t.Error("guard must not exist on linux")
 	}
 	if !strings.Contains(g(`C:\x\WindowsApps\python.exe`), "not run") {
 		t.Error("reason should say the program was not run")
+	}
+}
+
+func TestChecksCarryTheGuard(t *testing.T) {
+	// git, python and pip can all open a dialog instead of answering (a Store
+	// placeholder on Windows, a developer-tools shim on macOS).
+	for _, goos := range []string{"windows", "darwin"} {
+		for _, c := range Checks(goos) {
+			switch c.ID {
+			case "git", "python", "pip":
+				if c.RejectPath == nil {
+					t.Errorf("%s: %s has no path guard", goos, c.ID)
+				}
+			}
+		}
+	}
+	for _, c := range Checks("linux") {
+		if c.RejectPath != nil {
+			t.Errorf("linux: %s must not be guarded", c.ID)
+		}
 	}
 }
 
