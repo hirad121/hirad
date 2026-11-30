@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -92,10 +93,13 @@ func TestOwnerWindowsSituation(t *testing.T) {
 			t.Errorf("%s: %+v", name, got)
 		}
 	}
-	for _, rule := range []string{"bash_is_wsl", "git_bash_not_on_path", "duplicate_tool", "store_alias_first"} {
+	for _, rule := range []string{"bash_is_wsl", "duplicate_tool", "store_alias_first"} {
 		if !hasFinding(r, rule) {
 			t.Errorf("missing finding %s: %v", rule, findingRules(r))
 		}
+	}
+	if hasFinding(r, "git_bash_not_on_path") {
+		t.Errorf("bash_is_wsl already names Git Bash, do not say it twice: %v", findingRules(r))
 	}
 	if r.Path.GitBash != `C:\Program Files\Git\bin\bash.exe` {
 		t.Errorf("git bash: %q", r.Path.GitBash)
@@ -139,6 +143,39 @@ func TestOneGitForWindowsInstallIsNotADuplicate(t *testing.T) {
 	}
 	if installRoot("windows", `C:\a\x.exe`) == installRoot("windows", `C:\b\x.exe`) || installRoot("linux", "/a/x") == installRoot("linux", "/b/x") {
 		t.Error("other paths are their own install")
+	}
+}
+
+func TestGitBashHintFollowsTheShell(t *testing.T) {
+	hint := func(s fakeSystem, rule string) string {
+		for _, f := range collect(s).Findings {
+			if f.Rule == rule {
+				return f.Hint
+			}
+		}
+		return "<none>"
+	}
+	s := ownerWindows()
+	if h := hint(s, "bash_is_wsl"); !strings.Contains(h, "& 'C:\\Program Files\\Git\\bin\\bash.exe' script.sh") {
+		t.Errorf("powershell syntax: %q", h)
+	}
+	s.native.ParentProcess = "cmd.exe"
+	if h := hint(s, "bash_is_wsl"); !strings.Contains(h, `"C:\Program Files\Git\bin\bash.exe" script.sh`) || strings.Contains(h, "& '") {
+		t.Errorf("cmd syntax: %q", h)
+	}
+	// No bash on PATH at all, Git Bash installed: the info finding appears once.
+	s = ownerWindows()
+	s.env["PATH"] = `C:\Program Files\Git\cmd`
+	s.native.ParentProcess = "pwsh.exe"
+	r := collect(s)
+	n := 0
+	for _, f := range r.Findings {
+		if f.Rule == "git_bash_not_on_path" {
+			n++
+		}
+	}
+	if n != 1 || hasFinding(r, "bash_is_wsl") {
+		t.Errorf("findings: %v", findingRules(r))
 	}
 }
 
@@ -242,7 +279,7 @@ func TestRelativeEmptyAndNetworkEntriesAreNeverSearched(t *testing.T) {
 	s.stat[`\\server\share\git.exe`] = FileState{Exists: true, Executable: true}
 	s.stat[`bin\git.exe`] = FileState{Exists: true, Executable: true}
 	r := collect(s)
-	if r.Path.Entries != 7 || r.Path.RelativeEntries != 4 || r.Path.NetworkEntries != 1 {
+	if r.Path.Entries != 7 || r.Path.EmptyEntries != 1 || r.Path.RelativeEntries != 3 || r.Path.NetworkEntries != 1 {
 		t.Errorf("path: %+v", r.Path)
 	}
 	for _, c := range calls {
@@ -253,20 +290,42 @@ func TestRelativeEmptyAndNetworkEntriesAreNeverSearched(t *testing.T) {
 	if g := tool(r, "git"); len(g.Hits) != 2 {
 		t.Errorf("quoted and extended-path entries are searched: %+v", g.Hits)
 	}
-	var f Finding
-	for _, x := range r.Findings {
-		if x.Rule == "relative_path_entry" {
-			f = x
+	find := func(r Report, rule string) Finding {
+		for _, x := range r.Findings {
+			if x.Rule == rule {
+				return x
+			}
 		}
+		return Finding{}
 	}
-	if f.Severity != SeverityWarn || !strings.Contains(f.Message, "4 empty or relative") {
-		t.Errorf("finding: %+v", f)
+	if f := find(r, "relative_path_entry"); f.Severity != SeverityWarn || !strings.Contains(f.Message, "3 relative entries") {
+		t.Errorf("relative finding: %+v", f)
+	}
+	if f := find(r, "empty_path_entry"); f.Severity != SeverityReview || !strings.Contains(f.Message, "1 empty entry (often a stray semicolon)") {
+		t.Errorf("empty finding on Windows is a hedged review: %+v", f)
 	}
 
 	s = unixSys("linux", "/usr/bin::bin:.", "/usr/bin/git")
 	s.outs["/usr/bin/git|--version"] = "git version 2.43.0\n"
-	if r := collect(s); r.Path.RelativeEntries != 3 || !hasFinding(r, "relative_path_entry") {
-		t.Errorf("unix: %+v %v", r.Path, findingRules(r))
+	r = collect(s)
+	if r.Path.EmptyEntries != 1 || r.Path.RelativeEntries != 2 {
+		t.Errorf("unix: %+v", r.Path)
+	}
+	if f := find(r, "empty_path_entry"); f.Severity != SeverityWarn {
+		t.Errorf("an empty entry means the current folder on Unix: %+v", f)
+	}
+	if f := find(r, "relative_path_entry"); !strings.Contains(f.Message, "2 relative entries") {
+		t.Errorf("unix relative: %+v", f)
+	}
+	// Singular wording and only-empty case.
+	s = unixSys("linux", "/usr/bin:", "/usr/bin/git")
+	s.outs["/usr/bin/git|--version"] = "git version 2.43.0\n"
+	r = collect(s)
+	if hasFinding(r, "relative_path_entry") || !strings.Contains(find(r, "empty_path_entry").Message, "1 empty entry;") {
+		t.Errorf("only-empty: %v %+v", findingRules(r), find(r, "empty_path_entry"))
+	}
+	if plural(1, "entry", "entries") != "entry" || plural(2, "entry", "entries") != "entries" {
+		t.Error("plural")
 	}
 }
 
@@ -355,6 +414,53 @@ func TestMacShimsAndHomebrew(t *testing.T) {
 	}
 	if hasFinding(r, "macos_clt_missing") {
 		t.Error("no finding when developer tools exist")
+	}
+}
+
+// refusingExec fails the test if anything is resolved or run.
+type refusingExec struct{ t *testing.T }
+
+func (e refusingExec) LookPath(file string) (string, error) {
+	// A bare name (a tool the walk did not find) is resolved; a found file that
+	// the guard refuses must not be.
+	if strings.ContainsAny(file, `/\`) {
+		e.t.Errorf("LookPath(%q): a refused program must not even be resolved", file)
+	}
+	return "", exec.ErrNotFound
+}
+func (e refusingExec) Run(_ context.Context, path string, _, _ []string, _ string) (check.Output, error) {
+	e.t.Errorf("Run(%q): a refused program must not be started", path)
+	return check.Output{}, nil
+}
+
+func TestRefusedToolsAreNeverResolvedOrStarted(t *testing.T) {
+	s := fakeSystem{goos: "windows", goarch: "amd64", home: `C:\Users\me`,
+		env: map[string]string{"PATH": `C:\Windows\system32;C:\Users\me\AppData\Local\Microsoft\WindowsApps;C:\nodejs`}}.
+		withFiles(`C:\Windows\system32\bash.exe`, `C:\Users\me\AppData\Local\Microsoft\WindowsApps\python3.exe`, `C:\nodejs\npm.cmd`)
+	r := Collect(context.Background(), s, "v", check.Options{Executor: refusingExec{t}})
+	for _, name := range []string{"bash", "python3", "npm"} {
+		if got := tool(r, name); got.Status != "not_checked" || got.Detail == "" {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	if got := tool(r, "git"); got.Status != "missing" {
+		t.Errorf("git: %+v", got)
+	}
+}
+
+type unresolvableExec struct{ fakeExec }
+
+func (unresolvableExec) LookPath(string) (string, error) { return "", exec.ErrNotFound }
+
+func TestSeenOnPathButUnresolvableIsBrokenNotMissing(t *testing.T) {
+	s := unixSys("linux", "/opt/x", "/opt/x/git")
+	r := Collect(context.Background(), s, "v", check.Options{Executor: unresolvableExec{fakeExec{s}}})
+	g := tool(r, "git")
+	if g.Status != "broken" || !strings.Contains(g.Detail, "could not resolve") || len(g.Hits) != 1 {
+		t.Errorf("git: %+v", g)
+	}
+	if tool(r, "node").Status != "missing" {
+		t.Error("a tool the walk did not find stays missing")
 	}
 }
 

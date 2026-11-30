@@ -32,16 +32,19 @@ func toolFindings(r Report) []Finding {
 		return t.Hits[0].Class
 	}
 
+	wslBash := false
 	for _, t := range r.Tools {
 		if t.Name == "bash" && first(t) == ClassWSLLauncher {
+			wslBash = true
 			hint := "Install Git for Windows, or call the bash you mean by its full path."
 			if r.Path.GitBash != "" {
-				hint = fmt.Sprintf("Run scripts with Git Bash: & '%s' script.sh", r.Path.GitBash)
+				hint = "Run scripts with Git Bash: " + callGitBash(r)
 			}
 			add("bash_is_wsl", SeverityReview, "bash on PATH is the WSL launcher: scripts run inside Linux, not in Git Bash", hint)
 		}
 	}
-	if r.Path.GitBash != "" {
+	// bash_is_wsl already names Git Bash; do not say it twice.
+	if r.Path.GitBash != "" && !wslBash {
 		onPath := false
 		for _, t := range r.Tools {
 			for _, h := range t.Hits {
@@ -52,7 +55,7 @@ func toolFindings(r Report) []Finding {
 		}
 		if !onPath {
 			add("git_bash_not_on_path", SeverityInfo, "Git Bash is installed but not on PATH",
-				fmt.Sprintf("Call it by its full path: & '%s' script.sh", r.Path.GitBash))
+				"Call it by its full path: "+callGitBash(r))
 		}
 	}
 	for _, t := range r.Tools {
@@ -85,10 +88,35 @@ func toolFindings(r Report) []Finding {
 			}
 		}
 	}
-	if r.Path.RelativeEntries > 0 {
+	if n := r.Path.RelativeEntries; n > 0 {
 		add("relative_path_entry", SeverityWarn,
-			fmt.Sprintf("PATH has %d empty or relative entries; a program in the current folder could run", r.Path.RelativeEntries),
-			"Remove empty and relative entries (such as '.') from PATH.")
+			fmt.Sprintf("PATH has %d relative %s; a program in the current folder could run", n, plural(n, "entry", "entries")),
+			"Remove relative entries (such as '.') from PATH.")
+	}
+	if n := r.Path.EmptyEntries; n > 0 {
+		// An empty entry means the current folder on Unix. On Windows it is
+		// usually a stray semicolon, and how it is treated was not verified.
+		sev, msg := SeverityWarn, fmt.Sprintf("PATH has %d empty %s; on Unix an empty entry means the current folder", n, plural(n, "entry", "entries"))
+		if r.OS.Name == "windows" {
+			sev, msg = SeverityReview, fmt.Sprintf("PATH has %d empty %s (often a stray semicolon); some tools treat an empty entry as the current folder", n, plural(n, "entry", "entries"))
+		}
+		add("empty_path_entry", sev, msg, "Remove the extra separator (a trailing or doubled one) from PATH.")
 	}
 	return out
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// callGitBash shows how to run a script with the Git Bash found off PATH, in
+// the syntax of the shell that started hirad (PowerShell by default).
+func callGitBash(r Report) string {
+	if r.Shell.Kind == "cmd" {
+		return fmt.Sprintf("\"%s\" script.sh", r.Path.GitBash)
+	}
+	return fmt.Sprintf("& '%s' script.sh", r.Path.GitBash)
 }

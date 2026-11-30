@@ -56,8 +56,8 @@ func statusWord(t Tool) string {
 func renderTools(bw *bufio.Writer, r Report) {
 	fmt.Fprintln(bw)
 	pathLine := fmt.Sprintf("%d entries", r.Path.Entries)
-	if r.Path.RelativeEntries > 0 || r.Path.NetworkEntries > 0 {
-		pathLine += fmt.Sprintf(" (%d relative, %d network, not searched)", r.Path.RelativeEntries, r.Path.NetworkEntries)
+	if skipped := r.Path.EmptyEntries + r.Path.RelativeEntries + r.Path.NetworkEntries; skipped > 0 {
+		pathLine += fmt.Sprintf(" (not searched: %d empty, %d relative, %d network)", r.Path.EmptyEntries, r.Path.RelativeEntries, r.Path.NetworkEntries)
 	}
 	fmt.Fprintf(bw, "  %-10s %s\n", "PATH", pathLine)
 	fmt.Fprintln(bw)

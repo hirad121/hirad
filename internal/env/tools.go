@@ -33,7 +33,8 @@ type Hit struct {
 // PathInfo describes PATH itself.
 type PathInfo struct {
 	Entries         int    `json:"entries"`          // directories in PATH, including skipped ones
-	RelativeEntries int    `json:"relative_entries"` // empty or relative entries, never searched
+	EmptyEntries    int    `json:"empty_entries"`    // empty entries (often a stray semicolon), never searched
+	RelativeEntries int    `json:"relative_entries"` // relative entries such as ".", never searched
 	NetworkEntries  int    `json:"network_entries"`  // UNC entries, never searched
 	GitBash         string `json:"git_bash"`         // Git Bash at a well-known Windows location, if present
 }
@@ -126,8 +127,8 @@ func toolNames() []string {
 }
 
 func collectTools(ctx context.Context, sys System, opts check.Options) ([]Tool, PathInfo) {
-	dirs, relative, network := pathEntries(sys)
-	info := PathInfo{Entries: len(dirs) + relative + network, RelativeEntries: relative, NetworkEntries: network}
+	dirs, empty, relative, network := pathEntries(sys)
+	info := PathInfo{Entries: len(dirs) + empty + relative + network, EmptyEntries: empty, RelativeEntries: relative, NetworkEntries: network}
 	if sys.GOOS() == "windows" {
 		info.GitBash = findGitBash(sys)
 	}
@@ -141,26 +142,44 @@ func collectTools(ctx context.Context, sys System, opts check.Options) ([]Tool, 
 		return tools, info
 	}
 
-	checks := make([]check.Check, len(toolSpecs))
+	// A first hit the guard refuses is never handed to the runner: resolving
+	// it (LookPath) could itself touch a Store alias, and the answer is known.
+	refused := make([]string, len(toolSpecs))
+	var checks []check.Check
+	index := make([]int, len(toolSpecs)) // tool -> position in checks, -1 when refused
 	for i, s := range toolSpecs {
 		program := s.name
+		guard := toolGuard(sys.GOOS(), s.name, sys.DevToolsInstalled)
 		if h := hits[s.name]; len(h) > 0 {
 			program = h[0].path // run exactly the file the walk found first
+			if refused[i] = guard(program); refused[i] != "" {
+				index[i] = -1
+				continue
+			}
 		}
-		checks[i] = check.Check{
+		index[i] = len(checks)
+		checks = append(checks, check.Check{
 			ID: s.name, Name: s.name, Group: "tools",
 			Program: program, Args: s.args, Timeout: s.timeout,
-			Parse:      versionParser(s.marker),
-			RejectPath: toolGuard(sys.GOOS(), s.name, sys.DevToolsInstalled),
-		}
+			Parse: versionParser(s.marker), RejectPath: guard,
+		})
 	}
 	results := check.Run(ctx, checks, opts)
 
 	for i, s := range toolSpecs {
-		r := results[i]
-		t := Tool{Name: s.name, Status: string(r.Status), Version: r.Version, Hits: []Hit{}}
-		if r.Status != check.StatusOK && r.Status != check.StatusMissing {
-			t.Detail = displayText(sys, r.Detail)
+		t := Tool{Name: s.name, Hits: []Hit{}}
+		if index[i] < 0 {
+			t.Status, t.Detail = string(check.StatusNotChecked), refused[i]
+		} else {
+			r := results[index[i]]
+			t.Status, t.Version = string(r.Status), r.Version
+			if r.Status != check.StatusOK && r.Status != check.StatusMissing {
+				t.Detail = displayText(sys, r.Detail)
+			}
+			if r.Status == check.StatusMissing && len(hits[s.name]) > 0 {
+				// The walk saw a file but the system cannot resolve it.
+				t.Status, t.Detail = string(check.StatusBroken), "found on PATH but the system could not resolve it"
+			}
 		}
 		for n, h := range hits[s.name] {
 			t.Hits = append(t.Hits, Hit{Order: n + 1, Class: h.class, Path: displayPath(sys, h.path), root: installRoot(sys.GOOS(), h.path)})

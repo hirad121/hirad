@@ -556,6 +556,7 @@ const goldenJSON = `{
   },
   "path": {
     "entries": 2,
+    "empty_entries": 0,
     "relative_entries": 0,
     "network_entries": 0,
     "git_bash": ""

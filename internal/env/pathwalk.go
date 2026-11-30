@@ -21,10 +21,10 @@ const defaultPathExt = ".COM;.EXE;.BAT;.CMD"
 
 type hit struct{ path, class string }
 
-// pathEntries splits PATH and counts what is never searched: empty and
-// relative entries (a program in the current folder could run) and network
-// (UNC) entries (an offline share can hang).
-func pathEntries(sys System) (dirs []string, relative, network int) {
+// pathEntries splits PATH and counts what is never searched: empty entries
+// (often a stray semicolon), relative entries (a program in the current folder
+// could run) and network (UNC) entries (an offline share can hang).
+func pathEntries(sys System) (dirs []string, empty, relative, network int) {
 	goos := sys.GOOS()
 	sep := ":"
 	if goos == "windows" {
@@ -32,12 +32,14 @@ func pathEntries(sys System) (dirs []string, relative, network int) {
 	}
 	raw := sys.Getenv("PATH")
 	if raw == "" {
-		return nil, 0, 0
+		return nil, 0, 0, 0
 	}
 	for _, d := range strings.Split(raw, sep) {
 		d = strings.TrimSpace(strings.Trim(strings.TrimSpace(d), `"`))
 		switch {
-		case d == "" || !isAbs(goos, d):
+		case d == "":
+			empty++
+		case !isAbs(goos, d):
 			relative++
 		case goos == "windows" && isUNC(d):
 			network++
@@ -45,7 +47,7 @@ func pathEntries(sys System) (dirs []string, relative, network int) {
 			dirs = append(dirs, d)
 		}
 	}
-	return dirs, relative, network
+	return dirs, empty, relative, network
 }
 
 func isAbs(goos, d string) bool {
